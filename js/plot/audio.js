@@ -42,3 +42,52 @@ export function renderAudio(ctx, W, H, spec, { toneHz = 800, cwOn = false, cwFlo
     ctx.font = '11px ' + cssVar('--font'); ctx.fillStyle = cssVar('--ink-2'); ctx.fillText(`${(cwPeak - cwFloor).toFixed(0)} dB over floor`, bx + bw + 6, by - 2);
   }
 }
+
+/**
+ * Audio waterfall: time across, frequency up (0–fMax), the last `rows.length`
+ * spectra (each a Float32Array of dB per bin, oldest first). Morse shows as
+ * dashes on a line (a tone) or as hiss cutting in and out (a bare carrier).
+ * marks: parallel arrays of booleans per row for the tone and carrier
+ * detectors, drawn as two strips under the plot.
+ */
+export function renderAudioWaterfall(ctx, W, H, rows, { binHz = 23.4, fMax = 3000, lut = null, toneHz = 800, toneOn = [], carrierOn = [], seconds = 20, floorDb = -90, topDb = -20 } = {}) {
+  const pad = { l: 52, r: 18, t: 16, b: 44 }, pw = W - pad.l - pad.r, ph = H - pad.t - pad.b;
+  ctx.font = '12px ' + cssVar('--font'); ctx.lineWidth = 1;
+  ctx.strokeStyle = cssVar('--axis'); ctx.beginPath(); ctx.rect(pad.l, pad.t, pw, ph); ctx.stroke();
+  const sy = f => pad.t + ph - clamp(f / fMax, 0, 1) * ph;
+  ctx.fillStyle = cssVar('--ink-2'); ctx.textAlign = 'right'; ctx.textBaseline = 'middle';
+  for (let f = 0; f <= fMax; f += 500) { const y = sy(f); ctx.strokeStyle = cssVar('--grid'); ctx.beginPath(); ctx.moveTo(pad.l, y); ctx.lineTo(pad.l + pw, y); ctx.stroke(); ctx.fillText(f ? (f / 1000).toFixed(1) + 'k' : '0', pad.l - 6, y); }
+  ctx.save(); ctx.translate(14, pad.t + ph / 2); ctx.rotate(-Math.PI / 2); ctx.textAlign = 'center'; ctx.fillText('Hz', 0, 0); ctx.restore();
+  if (!rows.length) { ctx.fillStyle = cssVar('--ink-3'); ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText('Start audio: the last 20 s of the passband scroll here. Morse shows as dashes.', pad.l + pw / 2, pad.t + ph / 2); return; }
+  const n = rows.length, colW = pw / Math.max(n, 1), nb = Math.min(rows[0].length, Math.ceil(fMax / binHz));
+  // the palette LUT is 256 CSS colour strings (shared with the scan waterfall); parse once into bytes
+  let rgb = lut && lut._rgb; if (lut && !rgb) { rgb = new Uint8ClampedArray(256 * 3); for (let i = 0; i < 256; i++) { const m = /(\d+),\s*(\d+),\s*(\d+)/.exec(lut[i]); if (m) { rgb[i * 3] = +m[1]; rgb[i * 3 + 1] = +m[2]; rgb[i * 3 + 2] = +m[3]; } } lut._rgb = rgb; }
+  const img = ctx.createImageData(Math.max(1, Math.round(pw)), Math.max(1, Math.round(ph)));
+  const iw = img.width, ih = img.height, d = img.data;
+  for (let x = 0; x < iw; x++) {
+    const r = rows[Math.min(n - 1, Math.floor(x / iw * n))];
+    for (let y = 0; y < ih; y++) {
+      const f = (1 - y / ih) * fMax, b = Math.min(nb - 1, Math.floor(f / binHz)), v = clamp((r[b] - floorDb) / (topDb - floorDb), 0, 1);
+      const o = (y * iw + x) * 4;
+      if (rgb) { const k = Math.round(v * 255) * 3; d[o] = rgb[k]; d[o + 1] = rgb[k + 1]; d[o + 2] = rgb[k + 2]; }
+      else { const g = Math.round(v * 255); d[o] = g; d[o + 1] = g; d[o + 2] = g; }
+      d[o + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, pad.l, pad.t);
+  // pitch marker
+  const y = sy(toneHz); ctx.strokeStyle = cssVar('--maxhold'); ctx.setLineDash([4, 4]); ctx.beginPath(); ctx.moveTo(pad.l, y); ctx.lineTo(pad.l + pw, y); ctx.stroke(); ctx.setLineDash([]);
+  ctx.fillStyle = cssVar('--maxhold'); ctx.textAlign = 'left'; ctx.textBaseline = 'bottom'; ctx.font = 'bold 11px ' + cssVar('--mono'); ctx.fillText(`tone ${Math.round(toneHz)} Hz`, pad.l + 4, y - 2);
+  // detector strips: tone on/off, carrier on/off
+  const strips = [['tone', toneOn, cssVar('--maxhold')], ['carrier', carrierOn, cssVar('--trace')]];
+  ctx.font = '11px ' + cssVar('--font'); ctx.textBaseline = 'middle';
+  strips.forEach(([label, arr, color], i) => {
+    const sy0 = pad.t + ph + 6 + i * 13, sh = 9;
+    ctx.fillStyle = cssVar('--ink-2'); ctx.textAlign = 'right'; ctx.fillText(label, pad.l - 6, sy0 + sh / 2);
+    ctx.fillStyle = cssVar('--grid'); ctx.fillRect(pad.l, sy0, pw, sh);
+    ctx.fillStyle = color;
+    for (let k = 0; k < arr.length; k++) if (arr[k]) ctx.fillRect(pad.l + k * colW, sy0, Math.ceil(colW), sh);
+  });
+  ctx.fillStyle = cssVar('--ink-2'); ctx.textAlign = 'right'; ctx.textBaseline = 'top'; ctx.font = '12px ' + cssVar('--font');
+  ctx.fillText('now', pad.l + pw, pad.t + ph + 32); ctx.textAlign = 'left'; ctx.fillText(`${seconds} s ago`, pad.l, pad.t + ph + 32);
+}

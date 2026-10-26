@@ -121,3 +121,17 @@ test('CW: a short dropout inside a dah (FM fade) does not split it; a long noise
   text = ''; for (let i = 0; i < 10; i++) { dec.feed(tone(u)); dec.feed(hiss(u)); } dec.feed(hiss(8 * u));
   assert.ok(!/¿/.test(text), `noise run printed ${JSON.stringify(text)}`);
 });
+
+test('carrier-keyed Morse (no tone, hiss on/off) decodes through quieting + CwTiming', async () => {
+  const { createQuieting } = await import('../js/audio/quieting.js');
+  const { CwTiming } = await import('../js/audio/cw.js');
+  const SR = 48000, q = createQuieting({ sampleRate: SR }), tm = new CwTiming({ blockMs: q.blockMs }); let text = '';
+  tm.onText = ch => { text += ch; }; q.onBlock = on => tm.step(on);
+  const hiss = (ms, amp, seed) => { const n = Math.round(ms * SR / 1000), o = new Float32Array(n); let s = seed; for (let i = 0; i < n; i++) { s = (s * 1664525 + 1013904223) >>> 0; o[i] = amp * ((s / 4294967296) * 2 - 1); } return o; };
+  const u = 100, MORSE = { F: '..-.', O: '---', X: '-..-' };
+  let t = 0; const feed = x => { q.feed(x, t); t += x.length / SR * 1000; };
+  feed(hiss(3000, 0.3, 1));                                            // an empty channel: loud hiss
+  for (const c of 'FOX') { for (const m of MORSE[c]) { feed(hiss(m === '.' ? u : 3 * u, 0.02, 2)); feed(hiss(u, 0.3, 3)); } feed(hiss(2 * u, 0.3, 4)); }
+  feed(hiss(10 * u, 0.3, 5));
+  assert.match(text, /FOX/, `got ${JSON.stringify(text)}`);
+});

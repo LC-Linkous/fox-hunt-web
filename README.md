@@ -418,6 +418,17 @@ feeding the decoder through a loopback. Set the sound card's output level
 so the SA868 is not over-deviated: start low, decode it on the bench pair,
 raise until the picture is clean. Firmware 0.5.0+.
 
+### Two kinds of fox: tone and bare carrier
+
+Some foxes send their Morse as a tone on the carrier (this firmware's
+beacon does, at 800 Hz); others key a bare carrier on and off, which on an
+FM receiver is hiss stopping and starting with no note at all. The page
+runs a decoder for each — *Tone* (a Goertzel detector at the pitch) and
+*Carrier* (noise quieting on/off into the same Morse timing) — and shows
+both streams. The Audio window's waterfall tells you which one your fox
+is: dashes on a horizontal line, or the whole band blinking. The carrier
+decoder needs the fox's squelch at 0 so the hiss is there to vanish.
+
 ### Recording the audio, and tuning the decoders
 
 Audio → *Record audio* captures what the sound card hears to a WAV; *Open

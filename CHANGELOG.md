@@ -1,5 +1,26 @@
 # Changelog
 
+## v0.14.0 — the audio you can see: waterfall, carrier-keyed Morse
+
+- **Audio waterfall** is the Audio window's default view: the last 20 s of
+  the passband, time across, 0–3 kHz up, with the tone pitch marked and
+  two strips under it — what the tone detector and the carrier detector
+  saw. Morse shows as dashes on a line (a tone fox) or as hiss cutting in
+  and out (a bare-carrier fox).
+- **Two Morse decoders run at once.** *Tone* is the Goertzel decoder;
+  *Carrier* is new — the hiss on/off from noise quieting fed into the same
+  timing decoder, so a fox that keys a bare carrier decodes too. Both
+  streams show in CW text and in the decoded log (`tone` / `carrier`
+  column). The pitch finder now needs a real peak (well above the rest of
+  the band, not on the search edge) and returns to the set pitch after 5 s
+  without one — it used to park on 400 or 1150 Hz and chop hiss into
+  letters.
+- **Audio section reorganised**: Input (device, start, level, listen;
+  permission/processing folded away), Morse, SSTV, Record and replay.
+- Quieting uses 20 ms blocks with a symmetric two-block debounce, so
+  Morse timing through it is preserved.
+- Tests: carrier-keyed Morse through quieting + timing. 54 node.
+
 ## v0.13.0 — four tabs
 
 - **Transmit is a tab**, beside Bench, Hunt and Setup: this fox, a second

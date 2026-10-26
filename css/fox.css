@@ -147,3 +147,5 @@ body.on-air #txBadge { background: var(--err); color: #fff; animation: txblink 1
 .hunt-bearing h2, .hunt-board h2 { font-size: 1rem; margin: 0 0 6px; }
 /* the Board view inside the Channels window */
 .window-board { position: absolute; inset: 0; overflow: auto; padding: 6px; }
+details.sub { margin: 4px 0; } details.sub summary { cursor: pointer; color: var(--ink-2); font-size: .88rem; }
+.cw-decoded .src { color: var(--ink-3); font-size: .8rem; margin-right: 6px; }

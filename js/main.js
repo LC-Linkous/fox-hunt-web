@@ -7,7 +7,8 @@ import { BAND_KEYS, inBands } from './device/models.js';
 import { fmtMHz, peakIndex } from './fmt.js';
 import { renderRssi } from './plot/rssi.js';
 import { renderScan } from './plot/scan.js';
-import { renderAudio } from './plot/audio.js';
+import { renderAudio, renderAudioWaterfall } from './plot/audio.js';
+import { FFT } from './audio/fft.js';
 import { renderScanWaterfall, WATERFALL_ROWS } from './plot/waterfall.js';
 import { buildLut } from './plot/palettes.js';
 import { sessionBlob, parseSession, pickFile, createReplay } from './ui/session.js';
@@ -18,7 +19,7 @@ import { createCompass } from './ui/compass.js';
 import { renderPolar } from './plot/polar.js';
 import { installCodePy, configureFirmware, firmwareVersion } from './device/installer.js';
 import { createCapture, listInputs, hasAudioCapture } from './audio/capture.js';
-import { CwDecoder } from './audio/cw.js';
+import { CwDecoder, CwTiming } from './audio/cw.js';
 import { SstvDecoder, MODES as SSTV_MODES, encodeSstv } from './audio/sstv.js';
 import { createPlayout, listOutputs, fitImage, hasPlayout } from './audio/playout.js';
 import { createQuieting } from './audio/quieting.js';
@@ -30,7 +31,7 @@ import { initSidebar } from './ui/sidebar.js';
 import { download, stamp, canvasPng } from './ui/export.js';
 import { createRecorder } from './ui/recorder.js';
 
-const APP_VERSION = '0.13.0';
+const APP_VERSION = '0.14.0';
 const FW_NEEDED = '0.5.0';
 const BURST = 10;                 // readings per `rssi N` while the receiver runs (~1 s of data per round trip)
 const $ = id => document.getElementById(id);
@@ -42,7 +43,7 @@ const state = {
   scan: null, hover: null, rate: null,
   keyed: false, foxRunning: false, txPoll: null, connecting: false,
   gen: { live: 0, scan: 0, seek: 0 },   // bumped on every stop: a loop that wakes from an await with a stale generation exits
-  audio: { view: 'spectrum', running: false, cw: null, sstv: null, picture: false },
+  audio: { view: 'waterfall', running: false, cw: null, sstv: null, picture: false, rows: [], toneOn: [], carrierOn: [], binHz: 48000 / 2048 },
   scanView: 'bars', rows: [], rowsF: null, wfHover: null, lut: null, replaying: false,
   seeking: false, seekDwelling: false, cycle: createCycleTracker(), lastId: null,
   captures: [], capturing: null, lastFix: null,
@@ -636,9 +637,9 @@ setInterval(() => {
 }, 200);
 
 // CW identification: a callsign decoded while tuned pins and labels that channel
-function noteDecoded() {
+function noteDecoded(text = cwText.tone) {
   const f = state.fox?.state.freq; if (f == null) return;
-  const tail = cwDec.text.slice(-60), calls = findCallsigns(tail); if (!calls.length) return;
+  const tail = text.slice(-60), calls = findCallsigns(tail); if (!calls.length) return;
   const call = calls[calls.length - 1];
   if (state.lastId && state.lastId.call === call && Math.abs(state.lastId.f - f) < 1e-6 && Date.now() - state.lastId.t < 60000) return;
   state.lastId = { call, f, t: Date.now() };
@@ -922,16 +923,17 @@ capture.onLevel = db => { $('audioLevel').textContent = `${db.toFixed(0)} dBFS${
 // noise quieting: the hiss as a carrier detector (Audio section toggle)
 const quiet = createQuieting({ sampleRate: 48000 });
 let quietFeeder = null, quietShown = 0;   // edges into whichever cycle tracker is current, like the SQ wire's, when no SQ wire is declared
+quiet.onBlock = on => carrierDec.step(on);
 quiet.onChange = (t, on, db) => {
   $('quietText').textContent = `${on ? 'carrier' : 'quiet'} · ${db.toFixed(0)} dB`;
-  if (state.fox?.state.sqWire || !state.fox || !settings.wireAudioIn) return;   // only this fox's own audio says anything about its channel
+  if (!settings.quieting || state.fox?.state.sqWire || !state.fox || !settings.wireAudioIn) return;   // only this fox's own audio says anything about its channel
   if (!quietFeeder || quietFeeder.tracker !== state.cycle) { quietFeeder = createEdgeFeeder(state.cycle); quietFeeder.tracker = state.cycle; quietFeeder.sync(0, 0); }
   state.cycle.hardware = true; state.cycle.source = 'audio';
   quietFeeder.feed([{ ms: t, on }]); quietFeeder.apply(on, t); chart.huntDirty = true;
   recorder.addEdge({ t, on, source: 'audio', f: state.fox.state.freq });
 };
 $('quietChk').checked = !!settings.quieting;
-$('quietChk').addEventListener('change', () => { settings.quieting = $('quietChk').checked; saveSettings(); quiet.reset(); $('quietText').textContent = settings.quieting ? (capture.running ? 'listening' : 'start audio') : 'off'; if (!settings.quieting && state.cycle.source === 'audio') { state.cycle.hardware = false; state.cycle.source = null; } });
+$('quietChk').addEventListener('change', () => { settings.quieting = $('quietChk').checked; saveSettings(); if (!settings.quieting && state.cycle.source === 'audio') { state.cycle.hardware = false; state.cycle.source = null; } });
 // record what the sound card hears; replay a WAV through the same decoders
 const wavRec = createWavRecorder({ maxSeconds: 600 }); let wavReplay = null;
 const wavText = t => { $('wavText').textContent = t; };
@@ -962,33 +964,55 @@ function playoutTap(block, sr) {
   const src = tapCtx.createBufferSource(); src.buffer = buf; const g = tapCtx.createGain(); g.gain.value = settings.listen; src.connect(g); g.connect(tapCtx.destination);
   tapAt = Math.max(tapAt, tapCtx.currentTime + 0.05); src.start(tapAt); tapAt += block.length / sr;
 }
+const wfFft = new FFT(2048); let wfAcc = new Float32Array(0), wfRowMs = 50;
+function waterfallFeed(block, sr) {
+  const need = Math.round(sr * wfRowMs / 1000); const n = new Float32Array(wfAcc.length + block.length); n.set(wfAcc); n.set(block, wfAcc.length); wfAcc = n;
+  while (wfAcc.length >= need) {
+    const mag = wfFft.magnitude(wfAcc, 0, Math.min(2048, need)); const row = new Float32Array(Math.ceil(3000 / (sr / 2048)));
+    for (let i = 0; i < row.length; i++) row[i] = 20 * Math.log10(mag[i] / 512 + 1e-6);
+    state.audio.rows.push(row); state.audio.toneOn.push(cwDec.on); state.audio.carrierOn.push(quiet.on); state.audio.binHz = sr / 2048;
+    const keep = Math.round(20000 / wfRowMs); while (state.audio.rows.length > keep) { state.audio.rows.shift(); state.audio.toneOn.shift(); state.audio.carrierOn.shift(); }
+    wfAcc = wfAcc.slice(need);
+  }
+}
 capture.onBlock = (block, sr) => {
-  wavRec.feed(block, sr);
+  wavRec.feed(block, sr); waterfallFeed(block, sr);
   if (cwDec.sr !== sr) { cwDec.sr = sr; cwDec.block = Math.round(sr * cwDec.blockMs / 1000); }
   if (sstvDec.sr !== sr) sstvDec.sr = sr;
   cwDec.autoTone = $('cwAuto').checked && sstvDec.state !== 'image';   // a picture's tones are not a CW pitch
   cwDec.feed(block); sstvDec.feed(block);
-  if (settings.quieting) { if (quiet.sampleRate !== sr) { quiet.sampleRate = sr; quiet.reset(); } quiet.feed(block, Date.now()); if (Date.now() - quietShown > 250) { quietShown = Date.now(); $('quietText').textContent = `${quiet.on ? 'carrier' : 'quiet'} · ${quiet.quietingDb.toFixed(0)} dB`; } }
+  { if (quiet.sampleRate !== sr) { quiet.sampleRate = sr; quiet.reset(); } quiet.feed(block, Date.now()); if (Date.now() - quietShown > 250) { quietShown = Date.now(); $('quietText').textContent = `${quiet.on ? 'carrier' : 'quiet'} · ${quiet.quietingDb.toFixed(0)} dB`; } }
   chart.dirty = true;
 };
 // the decoded log: one line per burst (a pause of 3 s or a retune starts a new one), with time, frequency and pitch
 const cwLog = { lines: [], cur: null };
-function cwLogChar(ch) {
-  const now = Date.now();
-  if (!cwLog.cur || now - cwLog.cur.last > 3000 || cwLog.cur.f !== state.fox?.state.freq) { if (ch === ' ') return; cwLog.cur = { t: now, last: now, f: state.fox?.state.freq ?? null, hz: Math.round(cwDec.toneHz), wpm: Math.round(cwDec.wpm), text: '' }; cwLog.lines.push(cwLog.cur); if (cwLog.lines.length > 500) cwLog.lines.shift(); }
-  cwLog.cur.text += ch; cwLog.cur.last = now; cwLog.cur.wpm = Math.round(cwDec.wpm);
-  const el = $('cwLog'); const line = cwLog.cur, id = `cwl${line.t}`; let row = document.getElementById(id);
+function cwLogChar(ch, src = 'tone') {
+  const now = Date.now(); const cur = cwLog[src];
+  if (!cur || now - cur.last > 3000 || cur.f !== state.fox?.state.freq) { if (ch === ' ') return; cwLog[src] = { t: now, last: now, f: state.fox?.state.freq ?? null, src, hz: src === 'tone' ? Math.round(cwDec.toneHz) : 0, wpm: Math.round(src === 'tone' ? cwDec.wpm : carrierDec.wpm), text: '' }; cwLog.lines.push(cwLog[src]); if (cwLog.lines.length > 500) cwLog.lines.shift(); }
+  cwLog[src].text += ch; cwLog[src].last = now; cwLog[src].wpm = Math.round(src === 'tone' ? cwDec.wpm : carrierDec.wpm);
+  cwLog.cur = cwLog[src];
+  const el = $('cwLog'); const line = cwLog.cur, id = `cwl${line.src}${line.t}`; let row = document.getElementById(id);
   if (!row) { row = document.createElement('div'); row.id = id; el.appendChild(row); while (el.children.length > 60) el.removeChild(el.firstChild); }
-  row.innerHTML = `${new Date(line.t).toTimeString().slice(0, 8)} ${line.f != null ? line.f.toFixed(4) : '—'} ${line.hz} Hz ${line.wpm} wpm  <b></b>`; row.querySelector('b').textContent = line.text.trim();
+  row.innerHTML = `${new Date(line.t).toTimeString().slice(0, 8)} ${line.f != null ? line.f.toFixed(4) : '—'} ${line.src === 'tone' ? line.hz + ' Hz' : 'carrier'} ${line.wpm} wpm  <b></b>`; row.querySelector('b').textContent = line.text.trim();
   el.scrollTop = el.scrollHeight; $('cwLogBtn').disabled = false;
 }
-$('cwLogBtn').addEventListener('click', () => download(`fox-cw-log-${stamp()}.txt`, new Blob([cwLog.lines.map(l => `${new Date(l.t).toISOString()}\t${l.f != null ? l.f.toFixed(4) : ''}\t${l.hz}\t${l.wpm}\t${l.text.trim()}`).join('\n') + '\n'], { type: 'text/plain' })));
-cwDec.onText = ch => { cwLogChar(ch); const el = $('cwDecoded'); el.textContent = (el.textContent + ch).slice(-2000); $('cwSaveBtn').disabled = false; $('hCwText').textContent = el.textContent.slice(-80); if (ch === ' ') noteDecoded(); };
+$('cwLogBtn').addEventListener('click', () => download(`fox-cw-log-${stamp()}.txt`, new Blob([cwLog.lines.map(l => `${new Date(l.t).toISOString()}\t${l.f != null ? l.f.toFixed(4) : ''}\t${l.src}\t${l.hz}\t${l.wpm}\t${l.text.trim()}`).join('\n') + '\n'], { type: 'text/plain' })));
+const cwText = { tone: '', carrier: '' };
+function cwShow() {
+  const el = $('cwDecoded'); el.innerHTML = '';
+  for (const [src, t] of [['tone', cwText.tone], ['carrier', cwText.carrier]]) { const d = document.createElement('div'); const l = document.createElement('span'); l.className = 'src'; l.textContent = src; d.appendChild(l); d.appendChild(document.createTextNode(t.slice(-400))); el.appendChild(d); }
+  $('cwSaveBtn').disabled = !(cwText.tone || cwText.carrier);
+  const last = cwText.tone.trimEnd().length >= cwText.carrier.trimEnd().length ? cwText.tone : cwText.carrier; $('hCwText').textContent = last.slice(-80);
+}
+cwDec.onText = ch => { cwLogChar(ch, 'tone'); cwText.tone = (cwText.tone + ch).slice(-2000); cwShow(); if (ch === ' ') noteDecoded(cwText.tone); };
+const carrierDec = new CwTiming({ blockMs: 20 });
+carrierDec.onText = ch => { cwLogChar(ch, 'carrier'); cwText.carrier = (cwText.carrier + ch).slice(-2000); cwShow(); if (ch === ' ') noteDecoded(cwText.carrier); };
+carrierDec.onElement = e => { const el = $('cwElements'); el.textContent = (el.textContent + (e === ' ' ? ' ' : e === '/' ? ' / ' : e)).slice(-400); };
 cwDec.onElement = e => { const el = $('cwElements'); el.textContent = (el.textContent + (e === ' ' ? ' ' : e === '/' ? ' / ' : e)).slice(-400); };
-$('cwTone').addEventListener('change', () => { cwDec.toneHz = parseInt($('cwTone').value, 10) || 800; });
+$('cwTone').addEventListener('change', () => { cwDec.toneHz = parseInt($('cwTone').value, 10) || 800; cwDec.homeHz = cwDec.toneHz; });
 $('cwAuto').addEventListener('change', () => { cwDec.autoTone = $('cwAuto').checked; });
-$('cwClearBtn').addEventListener('click', () => { cwDec.reset(); $('cwDecoded').textContent = ''; $('cwElements').textContent = ''; cwLog.lines = []; cwLog.cur = null; $('cwLog').innerHTML = ''; $('cwLogBtn').disabled = true; });
-$('cwSaveBtn').addEventListener('click', () => download(`fox-cw-${stamp()}.txt`, new Blob([$('cwDecoded').textContent + '\n'], { type: 'text/plain' })));
+$('cwClearBtn').addEventListener('click', () => { cwDec.reset(); carrierDec.reset(); cwText.tone = cwText.carrier = ''; cwShow(); $('cwElements').textContent = ''; cwLog.lines = []; cwLog.cur = cwLog.tone = cwLog.carrier = null; $('cwLog').innerHTML = ''; $('cwLogBtn').disabled = true; });
+$('cwSaveBtn').addEventListener('click', () => download(`fox-cw-${stamp()}.txt`, new Blob([`tone: ${cwText.tone}\ncarrier: ${cwText.carrier}\n`], { type: 'text/plain' })));
 const sstvCanvas = $('sstvCanvas');
 sstvDec.onStatus = t => { $('sstvStatus').textContent = t; $('sstvCaption').textContent = t; };
 sstvDec.onLine = y => {
@@ -1018,7 +1042,7 @@ $('audioBtn').addEventListener('click', async () => {
 });
 function setAudioView(v) { state.audio.view = v; $('audioWrap').dataset.view = v; $('cwText').hidden = v !== 'cw'; $('sstvView').hidden = v !== 'sstv'; document.querySelectorAll('[data-audio-view]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.audioView === v))); chart.dirty = true; }
 document.querySelectorAll('[data-audio-view]').forEach(b => b.addEventListener('click', () => setAudioView(b.dataset.audioView)));
-setInterval(() => { if (capture.running) { const st = cwDec.status(); $('cwWpm').textContent = `${st.wpm.toFixed(0)} wpm · ${Math.round(st.toneHz)} Hz`; $('cwSignal').textContent = st.peak - st.floor > 6 ? `${(st.peak - st.floor).toFixed(0)} dB over the floor${st.on ? ' · key down' : ''}` : 'no tone'; chart.dirty = true; } }, 250);
+setInterval(() => { if (capture.running) { const st = cwDec.status(); $('cwWpm').textContent = `${st.wpm.toFixed(0)} wpm · ${Math.round(st.toneHz)} Hz`; $('cwSignal').textContent = st.peak - st.floor > 6 ? `${(st.peak - st.floor).toFixed(0)} dB over the floor${st.on ? ' · key down' : ''}${cwDec.autoTone && !st.locked ? ' · no clear pitch, searching' : ''}` : 'no tone'; chart.dirty = true; } }, 250);
 
 
 // ---------------------------------------------------------------- firmware installer
@@ -1096,6 +1120,7 @@ function draw() {
   if (r) renderRssi(r.ctx, r.W, r.H, state.samples, { windowS: settings.windowS, range: rssiRange(), maxHold: state.max >= 0 ? state.max : null, freq: state.replaying ? (state.samples[state.samples.length - 1]?.f ?? null) : state.fox?.state.freq, events: state.events, lut: settings.heatStrip ? state.lut : null, attenDb: settings.attenDb });
   const s = fit($('scanCanvas'));
   if (s) { if (state.scanView === 'board') { scanGeom = null; wfGeom = null; } else if (state.scanView === 'waterfall') { wfGeom = renderScanWaterfall(s.ctx, s.W, s.H, state.rows, state.rowsF, { lut: state.lut, range: rssiRange(), hover: state.wfHover }); scanGeom = null; } else { scanGeom = renderScan(s.ctx, s.W, s.H, state.scan, { range: rssiRange(), hover: state.hover, tuned: state.fox?.state.freq }); wfGeom = null; } }
+  if (state.audio.view === 'waterfall') { const a = fit($('audioCanvas')); if (a) renderAudioWaterfall(a.ctx, a.W, a.H, state.audio.rows, { binHz: state.audio.binHz, lut: state.lut, toneHz: cwDec.toneHz, toneOn: state.audio.toneOn, carrierOn: state.audio.carrierOn }); }
   if (state.audio.view === 'spectrum') { const a = fit($('audioCanvas')); if (a) { const st = cwDec.status(); renderAudio(a.ctx, a.W, a.H, capture.running ? capture.spectrum() : null, { toneHz: st.toneHz, cwOn: st.on, cwFloor: st.floor, cwPeak: st.peak, cwLevel: st.level }); } }
   $('pngRssiBtn').disabled = !state.samples.length;
 }
