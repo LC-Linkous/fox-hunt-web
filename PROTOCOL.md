@@ -45,7 +45,9 @@ or `unknown`), `band`, `bands` (the tunable ranges in MHz), `callsign`,
 `freq`, `bw`, `squelch`, `volume`, `rssi_cmd`, `nvm` (`yes`/`no`), `ptt` (`rx`, or `TX keyed 4.2 s left`), `tx`
 (`available` or `disabled`), `armed`, `power`, `wpm`, `tone`, `foxmsg`,
 `foxdelay`, `fox` (`running (3 cycles)` / `stopped (0 cycles)`), `sq` (`off`,
-`on carrier` or `on quiet`; the SQ wire, firmware 0.4.0+).
+`on carrier` or `on quiet`; the SQ wire, firmware 0.4.0+), and from 0.6.0
+`keying`, `inputs`, `decode` (`on`/`off`), `ble` (`yes`/`no`: whether this
+build has a Bluetooth console).
 
 ### `help`
 Two lines: the receive commands, then the transmit commands or the note
@@ -142,6 +144,22 @@ edge is stamped when it happened, not when the current command finished.
 Squelch flutter at a burst's edges appears as short pairs the host should
 merge.
 
+### `decode [on|off]` (firmware 0.6.0+)
+Morse decoding from the SQ pin, on the fox: needs `sq on`. The timing
+decoder holds a mark until a gap longer than 0.3 dit, glues dropouts, drops
+runs over 8 elements, and follows the sender's dit from 30 to 300 ms.
+Bursts are separated by 3 s of quiet. Nothing is printed unasked.
+
+### `decoded` (firmware 0.6.0+)
+First line `now {ticks} {wpm}` (the fox's clock and its current speed
+estimate), then one line per burst whose text changed since the last call:
+`{start_ticks} {text}`. Up to 20 bursts are kept. Error if decoding is off.
+
+### `inputs [usb|ble|both]` (firmware 0.6.0+)
+Which consoles the fox reads. Persisted. `ble` and `both` are accepted and
+stored but do nothing until a build with a Bluetooth console exists (`info`
+reports `ble: no`); `usb` is always honoured so a fox cannot be locked out.
+
 ## Transmit
 
 Gated three ways, all in the firmware:
@@ -201,6 +219,19 @@ Keys, sends the text (up to 64 characters; A–Z, 0–9, `/ ? =`) at `wpm`
 with the `tone` pitch, unkeys. Reply `sent 7.3` or `aborted 7.3` (the air
 time in seconds). The text does not get the callsign prepended; that is
 the caller's job, and the page's Morse box defaults to it.
+
+### `keying [tone|carrier|both]` (firmware 0.6.0+)
+How `morse` and `fox` put Morse on the air. `tone` (the default): keyed
+once, the tone switches on and off per element. `carrier`: PTT itself is
+keyed per element and no tone is sent — the receiving fox's SQ wire sees
+the elements as carrier edges and can decode them (`decode`). `both`:
+carrier keyed with the tone on top. Persisted in NVM. Refused while keyed.
+
+### `keytest {count 1..50} {on_ms 20..2000} {off_ms 20..2000}` (firmware 0.6.0+)
+Needs arming. Keys a bare carrier `count` times for `on_ms`, `off_ms`
+between, after a 300 ms lead-in with the carrier on; reply
+`sent 10 x (200 on, 200 off) in 4000 ms`. A byte on the console aborts it.
+For measuring the receiving fox's squelch response with its `events`.
 
 ### `power low|high`
 The SA868's HL pin: `low` is about 25 dBm, `high` about 2 W. Boots `low`.

@@ -17,7 +17,7 @@ const MORSE = { A: '.-', B: '-...', C: '-.-.', D: '-..', E: '.', F: '..-.', G: '
 const BANDS = { vhf: [[134, 174]], uhf: [[400, 480]], dual: [[134, 174], [400, 480]] };
 const DEFAULT_FREQ = { vhf: 146.565, uhf: 433.900, dual: 146.565 };
 
-/** Every open simulated fox: one's transmitter is heard by the others, so a paired beacon shows up on the receiver. */
+/** Every open simulated fox: one's transmitter is heard by the others, so one tab's beacon shows up on another tab's receiver. */
 const AIR = new Set();
 
 export class DemoLink extends ShellLink {
@@ -32,12 +32,12 @@ export class DemoLink extends ShellLink {
     this.bw = 1; this.squelch = 3; this.volume = 5;
     this.t0 = Date.now() - 600_000;   // "booted" ten minutes ago: tick counts are positive like a real fox's
     this.foxes = [
-      { f: 146.565, peak: 215, on: 12, period: 40, phase: 0, bearing: 60 },    // keyed, like the DC34 fox; it sits to the ENE
+      { f: 146.565, peak: 215, on: 12, period: 40, phase: 0, bearing: 60, id: 'W1AW' },   // keyed, sends its ID; it sits to the ENE
       { f: 433.900, peak: 140, on: Infinity, period: 1, phase: 0, bearing: 300 }, // a continuous one, weaker, to the NW
       { f: 146.520, peak: 90, on: 3, period: 17, phase: 5, bearing: 180 },     // someone calling on the simplex channel
     ];
     this.heading = null;   // set by the page when a heading is known: the simulated antenna is a yagi pointing that way
-    this.mic = 'pwm'; this.sqOn = false; this.sqSince = Date.now();   // the simulated SQ wire: `sq on` declares it, `events` drains edges since sqSince
+    this.mic = 'pwm'; this.keying = 'tone'; this.inputs = 'usb'; this.decode = false; this.decodedSince = Date.now(); this.sqOn = false; this.sqSince = Date.now();   // the simulated SQ wire: `sq on` declares it, `events` drains edges since sqSince
     AIR.add(this);
   }
   /** Is the squelch open on `f` at `at`? The SA868's SQ pin: low when the signal clears the squelch setting. */
@@ -49,7 +49,7 @@ export class DemoLink extends ShellLink {
     return out;
   }
   async open() {
-    if (this.resetOnOpen) this._send(this.enc.encode(`\r\nfoxhunt 0.5.0 xiao-esp32c3 sa868-${this.band || 'unset'}\r\nSA868 ready, receiving on ${this.freq.toFixed(4)} MHz (${this.band})\r\nreceive only: PTT is held high. type help.\r\nch> `), 400);
+    if (this.resetOnOpen) this._send(this.enc.encode(`\r\nfoxhunt 0.6.0 xiao-esp32c3 sa868-${this.band || 'unset'}\r\nSA868 ready, receiving on ${this.freq.toFixed(4)} MHz (${this.band})\r\nreceive only: PTT is held high. type help.\r\nch> `), 400);
   }
   info() { return 'demo'; }
   async close() { this.closed = true; this._foxStop(); AIR.delete(this); }
@@ -133,13 +133,13 @@ export class DemoLink extends ShellLink {
     const needBand = () => { if (this.band) return false; body = 'error: module band not set; send `band vhf|uhf|dual` first'; return true; };
     switch (lc) {
       case '': break;
-      case 'version': body = `foxhunt 0.5.0 xiao-esp32c3 sa868-${this.band || 'unset'}`; break;
+      case 'version': body = `foxhunt 0.6.0 xiao-esp32c3 sa868-${this.band || 'unset'}`; break;
       case 'info': body = [
-        'firmware: foxhunt 0.5.0', 'board: xiao-esp32c3', `module: sa868-${this.band || 'unset'} connected`,
+        'firmware: foxhunt 0.6.0', 'board: xiao-esp32c3', `module: sa868-${this.band || 'unset'} connected`,
         'module_version: +VERSION:SA868S-VHF/UHF_V1.6 (demo)', `band: ${this.band || 'unset'}`, `bands: ${this._bandText()}`,
         `callsign: ${this.callsign}`, `freq: ${this.freq.toFixed(4)}`, `bw: ${this.bw}`, `squelch: ${this.squelch}`, `volume: ${this.volume}`,
         'rssi_cmd: AT+RSSI?', 'nvm: yes', `ptt: ${this._keyed() ? `TX keyed ${((this.keyedUntil - Date.now()) / 1000).toFixed(1)} s left` : 'rx'}`, `tx: ${this.txEnabled ? 'available' : 'disabled'}`,
-        `mic: ${this.mic}`, `sq: ${!this.sqOn ? 'off' : this.carrierAt(this.freq) ? 'on carrier' : 'on quiet'}`,
+        `mic: ${this.mic}`, `keying: ${this.keying}`, `inputs: ${this.inputs}`, `decode: ${this.decode ? 'on' : 'off'}`, `sq: ${!this.sqOn ? 'off' : this.carrierAt(this.freq) ? 'on carrier' : 'on quiet'}`,
         `armed: ${this.armed ? 'yes' : 'no'}`, `power: ${this.power}`, `wpm: ${this.wpm}`, `tone: ${this.tone}`, `foxmsg: ${this.foxmsg}`, `foxdelay: ${this.foxdelay}`, `fox: ${this.foxRunning ? 'running' : 'stopped'} (${this.foxCycles} cycles)`].join('\n'); break;
       case 'help': body = 'commands: version info help band callsign tune rssi scan squelch bw volume at rx led sq events\n' + (this.txEnabled ? 'transmit: tx arm|disarm|on [s]|off  tone {Hz} {ms}  morse {text}  power low|high  wpm {n}  foxmsg {text}  foxdelay {s}  fox start|stop' : 'transmit: disabled in this build (TX_ENABLED is False)'); break;
       case 'band': {
@@ -190,6 +190,26 @@ export class DemoLink extends ShellLink {
         body = at === 'AT+DMOCONNECT' ? '+DMOCONNECT:0' : at === 'AT+VERSION' ? '+VERSION:SA868S-VHF/UHF_V1.6 (demo)' : at === 'AT+RSSI?' || at === 'RSSI?' ? `RSSI=${String(this.rssiAt(this.freq)).padStart(3, '0')}` : at.startsWith('AT+DMOSETGROUP=') ? '+DMOSETGROUP:0' : at.startsWith('AT+DMOSETVOLUME=') ? '+DMOSETVOLUME:0' : '(no reply)';
         delay = 60; break; }
       case 'rx': this._foxStop(); body = 'rx'; break;
+      case 'keying': { if (!a.length) { body = this.keying; break; } const w = a[0].toLowerCase(); if (!['tone', 'carrier', 'both'].includes(w)) { body = 'usage: keying tone|carrier|both'; break; } if (this._keyed()) { body = 'error: keyed; send `tx off` first'; break; } this.keying = w; body = w; break; }
+      case 'inputs': { if (!a.length) { body = this.inputs + (this.inputs === 'usb' ? '' : ' (ble not in this build: usb is read)'); break; } const w = a[0].toLowerCase(); if (!['usb', 'ble', 'both'].includes(w)) { body = 'usage: inputs usb|ble|both'; break; } this.inputs = w; body = w + (w === 'usb' ? '' : ' (ble not in this build: usb is read)'); break; }
+      case 'decode': { if (!a.length) { body = this.decode ? 'on' : 'off'; break; } const w = a[0].toLowerCase(); if (!['on', 'off'].includes(w)) { body = 'usage: decode on|off'; break; } if (w === 'on' && !this.sqOn) { body = 'error: the SQ wire is not enabled; send `sq on` first'; break; } this.decode = w === 'on'; this.decodedSince = Date.now(); body = w; break; }
+      case 'decoded': {
+        // the simulated fox "decodes" the keyed demo fox on its channel: each burst that ended since the last call yields its ID text
+        if (!this.decode) { body = 'error: decoding is off; send `decode on`'; break; }
+        const now = Date.now(), L = [`now ${now - this.t0} 12`];
+        for (const fx of this.foxes) {
+          if (fx.on === Infinity || Math.abs(this.freq - fx.f) * 1000 > 12.5) continue;
+          for (let at = this.decodedSince; at <= now; at += 100) { const t = (at - this.t0) / 1000, ph = ((t + fx.phase) % fx.period + fx.period) % fx.period; if (ph < 0.1 && at + fx.on * 1000 <= now) L.push(`${at - this.t0} ${fx.id || 'N0CALL'} FOX`); }
+        }
+        this.decodedSince = now; body = L.join('\n'); break; }
+      case 'keytest': {
+        const n = parseInt(a[0], 10), on = parseInt(a[1], 10), off = parseInt(a[2], 10);
+        if (!(n >= 1 && n <= 50 && on >= 20 && on <= 2000 && off >= 20 && off <= 2000)) { body = 'usage: keytest {count 1..50} {on_ms 20..2000} {off_ms 20..2000}'; break; }
+        if (!this.txEnabled) { body = 'error: transmit commands are not enabled in this firmware build (TX_ENABLED is False)'; break; }
+        if (!this.armed) { body = 'error: not armed'; break; }
+        delay = Math.min(3000, n * (on + off) / 10) + 300;   // 1/10 real time, like the simulated Morse
+        this.keyedFrom = Date.now() + 30; this.keyedUntil = Date.now() + delay; this.txLog.push({ t: Date.now(), kind: 'keytest', n, on, off });
+        body = `sent ${n} x (${on} on, ${off} off) in ${n * (on + off)} ms`; break; }
       case 'mic': { if (!a.length) { body = this.mic; break; } const w = a[0].toLowerCase(); if (!['pwm', 'line'].includes(w)) { body = 'usage: mic pwm|line'; break; } if (this._keyed()) { body = 'error: keyed; send `tx off` first'; break; } this.mic = w; body = w; break; }
       case 'sq': {
         if (!a.length) { body = !this.sqOn ? 'off' : this.carrierAt(this.freq) ? 'carrier' : 'quiet'; break; }

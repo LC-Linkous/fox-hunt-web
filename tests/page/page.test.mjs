@@ -62,7 +62,7 @@ ptest('loads, connects to the simulated fox, identifies it', async () => {
   await d.open('setup'); assert.equal(await d.page.locator('#bandSel').inputValue(), 'dual'); await d.page.click('#modeBench');
   assert.equal(await d.page.locator('#tuneBtn').isDisabled(), false);
   await d.open('setup');
-  assert.equal(await d.text('fwVersion'), '0.5.0'); assert.equal(await d.text('fwNvm'), 'yes');
+  assert.equal(await d.text('fwVersion'), '0.6.0'); assert.equal(await d.text('fwNvm'), 'yes');
   await d.close();
 });
 
@@ -149,20 +149,38 @@ ptest('SQ wire: declared on the page, the carrier light follows the simulated pi
   await d.close();
 });
 
-ptest('bench pair: a simulated beacon is heard by the receiver', async () => {
-  const d = await demoPage(); await d.open('receiver'); await d.page.fill('#freq', '146.6000'); await d.page.click('#tuneBtn'); await d.page.waitForFunction(() => document.getElementById('tunedNow').textContent.startsWith('146.6000'));
-  await d.open('transmit'); await d.page.click('#pairBtn');
-  await d.page.waitForFunction(() => !document.getElementById('pairControls').hidden);
-  await d.page.fill('#pairCallsign', 'w1aw'); await d.page.click('#pairCallsignBtn'); await d.page.waitForFunction(() => !document.getElementById('pairArm').disabled);
-  await d.page.check('#pairArm'); await d.page.waitForFunction(() => !document.getElementById('pairKeyBtn').disabled);
-  await d.open('receiver'); await d.page.click('#liveBtn'); await d.page.waitForTimeout(1500);
-  const quiet = parseInt(await d.text('rssiNow'), 10);
-  await d.open('transmit'); await d.page.click('#pairFollowBtn'); assert.equal(await d.text('pairFreq'), '146.6000 MHz');
-  await d.page.click('#pairKeyBtn'); await d.page.waitForTimeout(3000);
-  const loud = parseInt(await d.text('rssiNow'), 10);
-  assert.ok(quiet < 60 && loud > 200, `quiet ${quiet}, keyed ${loud} · ${await d.text('pairNote')} · ${await d.text('pairTx')} · ${await d.text('tunedNow')}`);
-  await d.page.click('#pairDropBtn'); await d.page.waitForFunction(() => document.getElementById('pairStatus').textContent === 'not paired');
+ptest('carrier-keyed Morse on the TX side: keying mode, demo preset, squelch test pulses', async () => {
+  const d = await demoPage(); await d.open('setup'); await d.page.fill('#callsign', 'w1aw'); await d.page.click('#callsignBtn');
+  await d.open('transmit'); await d.page.waitForFunction(() => !document.getElementById('txArm').disabled);
+  assert.equal(await d.page.locator('#txKeying').isDisabled(), false, 'keying select is live on firmware 0.6.0');
+  assert.equal(await d.page.locator('#keytestBtn').isDisabled(), true, 'pulses need arming');
+  await d.page.selectOption('#txKeying', 'carrier'); await d.page.waitForFunction(() => /keying: carrier/.test(document.getElementById('txStatus').textContent));
+  await d.page.check('#txArm'); await d.page.waitForFunction(() => !document.getElementById('keytestBtn').disabled);
+  await d.page.click('#demoPresetBtn'); await d.page.waitForFunction(() => /demo preset/.test(document.getElementById('txStatus').textContent));
+  assert.equal(await d.page.inputValue('#txWpm'), '12'); assert.equal(await d.page.inputValue('#foxDelay'), '20'); assert.equal(await d.page.inputValue('#foxMsg'), 'FOX');
+  await d.page.click('#keytestBtn'); await d.page.waitForFunction(() => /sent 10 x \(200 on, 200 off\)/.test(document.getElementById('keytestNote').textContent), null, { timeout: 8000 });
+  await d.page.selectOption('#txKeying', 'tone'); await d.page.waitForFunction(() => /keying: tone/.test(document.getElementById('txStatus').textContent));
   await d.close();
+});
+
+ptest('RX side: squelch timing from the SQ edges, and Morse decoded on the fox from the keyed demo fox', async () => {
+  const d = await demoPage(); await d.open('receiver'); await d.page.fill('#freq', '146.5650'); await d.page.click('#tuneBtn'); await d.page.waitForFunction(() => document.getElementById('tunedNow').textContent.startsWith('146.5650'));
+  await d.open('audio'); assert.equal(await d.page.locator('#foxDecodeChk').isDisabled(), true, 'decoding on the fox needs the wire');
+  await d.open('setup'); await d.page.check('#sqWire'); await d.page.waitForFunction(() => /quiet|carrier/.test(document.getElementById('sqLevel').textContent));
+  await d.page.fill('#expectedId', 'w1aw fox'); await d.page.press('#expectedId', 'Tab');
+  await d.open('audio'); await d.page.check('#foxDecodeChk'); await d.page.waitForFunction(() => document.getElementById('foxDecodeText').textContent === 'listening');
+  await d.open('sqtest'); await d.page.click('#sqtClearBtn'); await d.page.waitForFunction(() => /edges cleared/.test(document.getElementById('sqtOut').textContent));
+  // the keyed demo fox is on 12 s of 40: idle for a cycle and a burst (52 s), the wire has recorded a full on-period and one burst has ended
+  await d.page.fill('#sqtOn', '2000'); await d.page.fill('#sqtOff', '2000');
+  await d.page.waitForTimeout(53000); await d.page.click('#sqtReadBtn');
+  await d.page.waitForFunction(() => /carrier seen on/.test(document.getElementById('sqtOut').textContent));
+  assert.match(await d.text('sqtOut'), /carrier seen on:\s+median 120\d\d ms/, 'the 12 s burst shows as one carrier-on period');
+  await d.open('receiver'); await d.page.click('#liveBtn');
+  await d.page.waitForFunction(() => /W1AW FOX/.test(document.getElementById('foxDecodeText').textContent), null, { timeout: 15000 });
+  assert.ok((await d.page.locator('#foxDecodeText .hit').count()) >= 7, 'the expected ID marks the matching characters');
+  assert.match(await d.text('hFoxDecode'), /fox: W1AW FOX/);
+  assert.match(await d.text('cwLog'), /on the fox 12 wpm\s+W1AW FOX/);
+  await d.page.click('#liveBtn'); await d.close();
 });
 
 ptest('transmit on the receiver fox: arming needs a callsign; the receiver pauses while keyed', async () => {
@@ -214,10 +232,10 @@ ptest('about page and the firmware section load without errors', async () => {
   page.on('pageerror', e => errors.push(e.message)); page.on('console', m => { if (m.type() === 'error') errors.push(m.text()); });
   await page.goto(base + 'about.html'); await page.waitForSelector('h1');
   await page.goto(base + 'index.html#firmwareSection'); await page.waitForSelector('#fwInstallBtn');
-  assert.match(await page.locator('#fwVersionText').innerText(), /0\.5\.0/);
+  assert.match(await page.locator('#fwVersionText').innerText(), /0\.6\.0/);
   const [dl] = await Promise.all([page.waitForEvent('download'), page.click('#fwDownloadBtn')]);
   const text = fs.readFileSync(await dl.path(), 'utf8');
-  assert.match(text, /^TX_ENABLED = False$/m); assert.match(text, /FW_VERSION = "0\.5\.0"/);
+  assert.match(text, /^TX_ENABLED = False$/m); assert.match(text, /FW_VERSION = "0\.6\.0"/);
   assert.deepEqual(errors, []); await ctx.close();
 });
 

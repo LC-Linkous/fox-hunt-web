@@ -43,7 +43,7 @@ except (ImportError, AttributeError):
     NVM = None
 
 FW_NAME = "foxhunt"
-FW_VERSION = "0.5.0"
+FW_VERSION = "0.6.0"
 BOARD_NAME = "xiao-esp32c3"
 
 # ---------------------------------------------------------------- pin map
@@ -83,6 +83,7 @@ SCAN_SETTLE_MS = 60         # after a retune, before reading RSSI
 
 TX_KEY_DEFAULT_S = 10       # `tx on` with no argument
 TX_KEY_MAX_S = 120          # hard cap on any key-down (an SSTV Martin M1 frame is 114 s)
+BLE_AVAILABLE = False       # a BLE UART console is planned; this build reads USB only
 TX_MORSE_MAX = 64           # characters per `morse`
 TX_PTT_LEAD_MS = 750        # key-up to first tone (the dc34fox value)
 
@@ -93,6 +94,10 @@ TX_PTT_LEAD_MS = 750        # key-up to first tone (the dc34fox value)
 NVM_BAND_AT, NVM_BAND_MAGIC = 0, 0xF0
 NVM_CALL_AT, NVM_CALL_MAGIC, NVM_CALL_MAX = 8, 0xF1, 16
 NVM_SQ_AT, NVM_SQ_MAGIC = 28, 0xF2       # 28: magic  29: 1 = SQ wire present
+NVM_KEYING_AT, NVM_KEYING_MAGIC = 30, 0xF3   # 30: magic  31: 0 tone / 1 carrier / 2 both
+NVM_INPUTS_AT, NVM_INPUTS_MAGIC = 32, 0xF4   # 32: magic  33: 0 usb / 1 ble / 2 both
+KEYING_MODES = ("tone", "carrier", "both")
+INPUT_MODES = ("usb", "ble", "both")
 CALLSIGN_PLACEHOLDER = "N0CALL"
 
 
@@ -156,6 +161,25 @@ def nvm_write_sq(on):
     return False
 
 
+def nvm_read_choice(at, magic, choices, default):
+    try:
+        if NVM and NVM[at] == magic and NVM[at + 1] < len(choices):
+            return choices[NVM[at + 1]]
+    except Exception:
+        pass
+    return default
+
+
+def nvm_write_choice(at, magic, choices, value):
+    try:
+        if NVM:
+            NVM[at:at + 2] = bytes((magic, choices.index(value)))
+            return True
+    except Exception:
+        pass
+    return False
+
+
 # ---------------------------------------------------------------- state
 state = {
     "band": nvm_read_band(),    # None until the page (or a terminal) sets it
@@ -180,9 +204,15 @@ state = {
     "fox_cycles": 0,
     # the SQ wire
     "mic": "pwm",               # pwm: D1 drives the SA868 MIC with the tone generator; line: D1 is released so a sound card can drive MIC_IN
+    "keying": nvm_read_choice(NVM_KEYING_AT, NVM_KEYING_MAGIC, KEYING_MODES, "tone"),
+    #   tone: PTT held for the whole text, the tone keys the elements (an audio-tone fox)
+    #   carrier: PTT keyed per element, no tone (a bare-carrier fox; the RX fox decodes it from its SQ pin)
+    #   both: PTT per element with the tone on during marks (handheld listeners hear beeps, the SQ pin sees edges)
+    "inputs": nvm_read_choice(NVM_INPUTS_AT, NVM_INPUTS_MAGIC, INPUT_MODES, "usb"),   # which consoles are read; ble is reserved for a build that has it
     "sq_on": nvm_read_sq(),
     "sq_level": None,           # True = carrier (pin low), updated by the main loop
     "sq_events": [],            # [(ticks_ms, 1|0)] edges since the last `events`, newest last
+    "decode": False,            # Morse from the SQ edges (rx_step) when on
 }
 SQ_EVENTS_MAX = 64
 if state["band"]:
@@ -429,7 +459,9 @@ def morse_start(text, keydown_s):
     morse["on"] = False
     morse["active"] = True
     morse["result"] = ""
-    key(keydown_s)
+    key(keydown_s)                  # sets the deadline; in carrier modes PTT is raised again until the first mark
+    if state["keying"] != "tone":
+        ptt.value = True
     morse["next_at"] = ms()
 
 
@@ -447,10 +479,17 @@ def morse_step():
         return
     on, dur = morse["elems"][morse["i"]]
     morse["i"] += 1
+    mode = state["keying"]
     if on and not morse["on"]:
-        tone_on(state["tone"])
+        if mode != "tone":
+            ptt.value = False           # carrier on for this element
+        if mode != "carrier":
+            tone_on(state["tone"])
     elif not on and morse["on"]:
-        tone_off()
+        if mode != "carrier":
+            tone_off()
+        if mode != "tone":
+            ptt.value = True            # carrier off for the gap
     morse["on"] = on
     morse["next_at"] = ms() + int(dur)
 
@@ -532,15 +571,147 @@ def sq_setup():
 
 
 def sq_poll():
-    """Called every main-loop pass: records carrier edges with the tick they were seen."""
+    """Called every main-loop pass and inside every wait: records carrier edges and steps the Morse decoder."""
     if sq is None:
         return
+    now = ms()
     level = not sq.value            # low = carrier
     if level != state["sq_level"]:
         state["sq_level"] = level
-        state["sq_events"].append((ms(), 1 if level else 0))
+        state["sq_events"].append((now, 1 if level else 0))
         if len(state["sq_events"]) > SQ_EVENTS_MAX:
             state["sq_events"].pop(0)
+    if state["decode"]:
+        rx_step(level, now)
+
+
+# ---------------------------------------------------------------- Morse from the SQ pin
+# The receive side of a carrier-keyed fox: the squelch pin's on/off is the
+# element stream. Same rules as the page's decoder (CwTiming): a mark is held
+# until the gap after it is longer than a dropout, the dit clock follows the
+# sender, nothing in Morse is longer than eight elements. Decoded text is
+# kept per burst and fetched with `decoded`; nothing is printed unasked.
+MORSE_DECODE = {}
+for _k, _v in MORSE_MAP.items():
+    MORSE_DECODE[_v] = _k
+rx = {"last": 0, "on": False, "dit": 100.0, "mark": 0.0, "space": 0.0, "pending": 0.0,
+      "symbol": "", "flushed_char": True, "flushed_word": True,
+      "bursts": [], "cur": None, "dirty": []}
+RX_BURST_GAP_MS = 3000
+RX_BURSTS_MAX = 20
+
+
+def rx_reset():
+    rx["on"] = False
+    rx["mark"] = rx["space"] = rx["pending"] = 0.0
+    rx["symbol"] = ""
+    rx["flushed_char"] = rx["flushed_word"] = True
+    rx["cur"] = None
+
+
+def rx_emit(ch, now):
+    cur = rx["cur"]
+    if cur is None or now - cur[1] > RX_BURST_GAP_MS:
+        if ch == " ":
+            return
+        cur = [now, now, ""]
+        rx["bursts"].append(cur)
+        if len(rx["bursts"]) > RX_BURSTS_MAX:
+            rx["bursts"].pop(0)
+        rx["cur"] = cur
+    if ch == " " and (not cur[2] or cur[2].endswith(" ")):
+        return
+    cur[2] += ch
+    cur[1] = now
+    if cur not in rx["dirty"]:
+        rx["dirty"].append(cur)
+
+
+def rx_commit_mark():
+    if not rx["pending"] or rx["space"] < max(10.0, rx["dit"] * 0.3):
+        return
+    mark = rx["pending"]
+    rx["pending"] = 0.0
+    if mark >= max(10.0, rx["dit"] * 0.4):
+        is_dit = mark < rx["dit"] * 2
+        rx["symbol"] += "." if is_dit else "-"
+        if len(rx["symbol"]) > 8:
+            rx["symbol"] = ""
+        r = mark / rx["dit"]
+        if (0.4 < r < 1.6) or (2 < r < 4.5):
+            rx["dit"] = max(30.0, min(300.0, rx["dit"] * 0.75 + (mark if is_dit else mark / 3) * 0.25))
+
+
+def rx_spaces(now):
+    if rx["on"]:
+        return
+    if not rx["flushed_char"] and rx["space"] >= rx["dit"] * 2.5 and rx["symbol"]:
+        ch = MORSE_DECODE.get(rx["symbol"], "?")
+        rx["symbol"] = ""
+        rx["flushed_char"] = True
+        rx_emit(ch, now)
+    if not rx["flushed_word"] and rx["space"] >= rx["dit"] * 6:
+        rx["flushed_word"] = True
+        rx_emit(" ", now)
+
+
+def rx_step(on, now):
+    dt = now - rx["last"] if rx["last"] else 0
+    rx["last"] = now
+    if dt > 1000:
+        dt = 1000
+    if on == rx["on"]:
+        if on:
+            rx["mark"] += dt
+        else:
+            rx["space"] += dt
+            rx_commit_mark()
+            rx_spaces(now)
+        return
+    if on:
+        if rx["pending"]:           # a dropout inside a mark: glue the halves
+            rx["mark"] = rx["pending"] + rx["space"]
+            rx["pending"] = 0.0
+            rx["space"] = 0.0
+            rx["on"] = True
+            return
+        rx_spaces(now)
+        rx["space"] = 0.0
+        rx["mark"] = 0.0
+        rx["flushed_char"] = rx["flushed_word"] = False
+    else:
+        rx["pending"] = rx["mark"]
+        rx["mark"] = 0.0
+        rx["space"] = 0.0
+    rx["on"] = on
+
+
+def cmd_decode(args):
+    """decode -> on|off. decode on|off: Morse from the SQ wire's carrier edges (needs `sq on`)."""
+    if not args:
+        out("on" if state["decode"] else "off")
+        return
+    w = args[0].lower()
+    if w not in ("on", "off"):
+        out("usage: decode on|off")
+        return
+    if w == "on" and not state["sq_on"]:
+        out("error: the SQ wire is not enabled; send `sq on` first")
+        return
+    state["decode"] = (w == "on")
+    rx_reset()
+    out(w)
+
+
+def cmd_decoded(args):
+    """decoded -> 'now {ticks} {wpm}' then one '{start_ticks} {text}' line per burst changed since the last call."""
+    if not state["decode"]:
+        out("error: decoding is off; send `decode on`")
+        return
+    out("now %d %d" % (ms(), int(round(1200.0 / rx["dit"]))))
+    for b in rx["dirty"]:
+        out("%d %s" % (b[0], b[2]))
+    rx["dirty"] = []
 
 
 # ---------------------------------------------------------------- shell
@@ -617,6 +788,9 @@ def cmd_info(args):
     out("rssi_cmd: %s" % state["rssi_cmd"])
     out("nvm: %s" % ("yes" if NVM else "no"))
     out("mic: %s" % state["mic"])
+    out("keying: %s" % state["keying"])
+    out("inputs: %s" % state["inputs"])
+    out("decode: %s" % ("on" if state["decode"] else "off"))
     out("sq: %s" % ("on %s" % ("carrier" if state["sq_level"] else "quiet") if state["sq_on"] else "off"))
     out("ptt: %s" % ("TX keyed %.1f s left" % keyed_left_s() if keyed() else "rx"))
     out("tx: %s" % ("available" if TX_ENABLED else "disabled"))
@@ -630,9 +804,9 @@ def cmd_info(args):
 
 
 def cmd_help(args):
-    out("commands: version info help band callsign tune rssi scan squelch bw volume at rx led sq events mic")
+    out("commands: version info help band callsign tune rssi scan squelch bw volume at rx led sq events decode decoded inputs mic keying")
     if TX_ENABLED:
-        out("transmit: tx arm|disarm|on [s]|off  tone {Hz} {ms}  morse {text}  power low|high  wpm {n}  foxmsg {text}  foxdelay {s}  fox start|stop")
+        out("transmit: tx arm|disarm|on [s]|off  tone {Hz} {ms}  morse {text}  power low|high  wpm {n}  foxmsg {text}  foxdelay {s}  fox start|stop  keying tone|carrier|both  keytest {n} {on_ms} {off_ms}")
     else:
         out("transmit: disabled in this build (TX_ENABLED is False)")
 
@@ -905,6 +1079,70 @@ def cmd_tone(args):
     out("sent %d Hz %d ms" % (hz, dur))
 
 
+def cmd_keytest(args):
+    """keytest {count} {on_ms} {off_ms}: key a bare carrier count times (on, then off), for timing the other fox's squelch."""
+    if len(args) != 3:
+        out("usage: keytest {count 1..50} {on_ms 20..2000} {off_ms 20..2000}")
+        return
+    try:
+        n, on_ms, off_ms = int(args[0]), int(args[1]), int(args[2])
+    except ValueError:
+        out("usage: keytest {count 1..50} {on_ms 20..2000} {off_ms 20..2000}")
+        return
+    if not (1 <= n <= 50 and 20 <= on_ms <= 2000 and 20 <= off_ms <= 2000):
+        out("usage: keytest {count 1..50} {on_ms 20..2000} {off_ms 20..2000}")
+        return
+    if tx_refuse():
+        return
+    total = n * (on_ms + off_ms) / 1000.0 + 1
+    key(total)
+    ptt.value = True                # key() lowered PTT; the pattern starts with it high
+    delay(300)
+    t0 = ms()
+    for i in range(n):
+        ptt.value = False
+        delay(on_ms)
+        ptt.value = True
+        delay(off_ms)
+        if supervisor.runtime.serial_bytes_available:
+            unkey()
+            out("aborted after %d" % (i + 1))
+            return
+    unkey()
+    out("sent %d x (%d on, %d off) in %d ms" % (n, on_ms, off_ms, ms() - t0))
+
+
+def cmd_keying(args):
+    """keying -> mode. keying tone|carrier|both (persisted): how Morse is put on the air."""
+    if not args:
+        out(state["keying"])
+        return
+    w = args[0].lower()
+    if w not in KEYING_MODES:
+        out("usage: keying tone|carrier|both")
+        return
+    if keyed():
+        out("error: keyed; send `tx off` first")
+        return
+    state["keying"] = w
+    persisted = nvm_write_choice(NVM_KEYING_AT, NVM_KEYING_MAGIC, KEYING_MODES, w)
+    out("%s%s" % (w, "" if persisted else " (not persisted: no nvm)"))
+
+
+def cmd_inputs(args):
+    """inputs -> mode. inputs usb|ble|both (persisted): which consoles the fox reads. ble needs a build that has it."""
+    if not args:
+        out("%s%s" % (state["inputs"], "" if BLE_AVAILABLE or state["inputs"] == "usb" else " (ble not in this build: usb is read)"))
+        return
+    w = args[0].lower()
+    if w not in INPUT_MODES:
+        out("usage: inputs usb|ble|both")
+        return
+    state["inputs"] = w
+    persisted = nvm_write_choice(NVM_INPUTS_AT, NVM_INPUTS_MAGIC, INPUT_MODES, w)
+    out("%s%s%s" % (w, "" if persisted else " (not persisted: no nvm)", "" if BLE_AVAILABLE or w == "usb" else " (ble not in this build: usb is read)"))
+
+
 def cmd_morse(args):
     """morse {text}: key, send the text in Morse at `wpm`, unkey."""
     if state["mic"] == "line":
@@ -1043,6 +1281,11 @@ COMMANDS = {
     "led": cmd_led,
     "sq": cmd_sq,
     "mic": cmd_mic,
+    "keying": cmd_keying,
+    "inputs": cmd_inputs,
+    "decode": cmd_decode,
+    "decoded": cmd_decoded,
+    "keytest": cmd_keytest,
     "events": cmd_events,
     # transmit: all refused unless TX_ENABLED, a callsign is stored, and `tx arm` was sent
     "tx": cmd_tx,

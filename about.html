@@ -55,7 +55,9 @@
 <li>Signal strength is the module's RSSI byte, 0–255, uncalibrated: a relative "warmer / colder" instrument, not a dBm meter.</li>
 <li>The audio decoders do not use the fox's microcontroller at all: a wire from the SA868's <code>AF_OUT</code> pad to a sound card gives the page the audio. See the README for the wiring.</li>
 <li>A second optional wire, from the SA868's <code>SQ</code> pad to <code>D2</code>, lets the firmware (0.4.0+) time carrier edges itself; the page's burst countdown then comes from those. It is off until declared on the page, so a fox without the wire never reads the pin.</li>
-<li>Two foxes on two USB ports make a <em>bench pair</em>: one receives on the page, the other runs as the beacon, both on dummy loads.</li>
+<li>Morse can be sent as a keyed carrier (firmware 0.6.0, <em>How Morse goes on the air</em>); a receiving fox with the SQ wire decodes it itself, so the text arrives over the console with no audio path. Bench → <em>Squelch timing</em> measures how fast the module's squelch follows the carrier, which sets the usable speed.</li>
+<li>Two foxes on the bench are two tabs or two laptops, one each: a browser drives one serial port at a time.</li>
+<li>This page is a demonstration of hunting — the number climbs as you walk toward the transmitting fox — not a direction finder; a single uncalibrated RSSI byte through one antenna cannot locate anything on its own.</li>
 <li>The page has three layouts: <em>Bench</em> (every section and window), <em>Hunt</em> (one column for a phone and a yagi, with a what-to-do-now line), and <em>Setup</em> (the event's channels, this fox's stored settings and wires, this page's settings, the firmware installer — set once).</li>
 <li>Audio is optional and layered: nothing over USB needs it; a sound card on the fox's <code>AF_OUT</code> adds the decoders, noise quieting and a <em>Listen</em> output; a sound card into <code>MIC_IN</code> adds SSTV pictures from the fox. Any other radio's headphone jack feeds the decoders too. See the README's <em>Which wire does what</em>.</li>
 </ul>

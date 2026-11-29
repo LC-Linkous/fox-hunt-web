@@ -35,7 +35,7 @@ export class Fox {
     this.link = link;
     this.model = UNSET_MODEL.key;
     this.ident = { version: '', info: '', firmware: '', build: null, board: '', module: '', band: null, label: '' };
-    this.state = { freq: null, bw: null, squelch: null, volume: null, band: null, callsign: '', moduleConnected: null, moduleVersion: '', rssiCmd: '', nvm: null, sqWire: false, sqCarrier: null, mic: 'pwm',
+    this.state = { freq: null, bw: null, squelch: null, volume: null, band: null, callsign: '', moduleConnected: null, moduleVersion: '', rssiCmd: '', nvm: null, sqWire: false, sqCarrier: null, mic: 'pwm', keying: 'tone', inputs: 'usb', decode: false,
       txAvailable: false, armed: false, keyed: false, keyedLeft: 0, power: 'low', wpm: 12, tone: 800, foxmsg: '', foxdelay: 30, foxRunning: false, foxCycles: 0 };
     this.lastStatus = STATUS.OK;
     this.onWarning = null;         // (text) => void
@@ -83,6 +83,9 @@ export class Fox {
     s.moduleVersion = kv.module_version || ''; s.rssiCmd = kv.rssi_cmd || ''; s.nvm = kv.nvm === 'yes';
     s.txAvailable = kv.tx === 'available'; s.armed = kv.armed === 'yes';
     s.mic = kv.mic === 'line' ? 'line' : 'pwm';
+    s.keying = ['tone', 'carrier', 'both'].includes(kv.keying) ? kv.keying : 'tone';
+    s.inputs = ['usb', 'ble', 'both'].includes(kv.inputs) ? kv.inputs : 'usb';
+    s.decode = kv.decode === 'on';
     s.sqWire = /^on/.test(kv.sq || ''); s.sqCarrier = s.sqWire ? /carrier/.test(kv.sq) : null;
     const k = /keyed ([\d.]+)/.exec(kv.ptt || ''); s.keyed = !!k; s.keyedLeft = k ? parseFloat(k[1]) : 0;
     s.power = kv.power || 'low'; s.wpm = parseInt(kv.wpm, 10) || 12; s.tone = parseInt(kv.tone, 10) || 800; s.foxmsg = kv.foxmsg || ''; s.foxdelay = parseInt(kv.foxdelay, 10) || 30;
@@ -277,6 +280,40 @@ export class Fox {
     if (mode == null) { const v = (await this._cmd('mic', { quiet: true })).body.trim(); this.state.mic = v === 'line' ? 'line' : 'pwm'; return this.state.mic; }
     if (!['pwm', 'line'].includes(mode)) this._blocked('mic', 'pwm or line');
     const r = await this._ok(`mic ${mode}`, 'mic'); this.state.mic = r.body.trim(); return this.state.mic;
+  }
+
+  /** keying() -> 'tone'|'carrier'|'both'; keying(mode) sets how Morse goes on the air (persisted; firmware 0.6.0+). */
+  async keying(mode) {
+    if (mode == null) { const v = (await this._cmd('keying', { quiet: true })).body.trim(); this.state.keying = v; return v; }
+    if (!['tone', 'carrier', 'both'].includes(mode)) this._blocked('keying', 'tone, carrier or both');
+    const r = await this._ok(`keying ${mode}`, 'keying'); this.state.keying = r.body.trim().split(' ')[0]; return this.state.keying;
+  }
+  /** inputs() / inputs('usb'|'ble'|'both'): which consoles the fox reads. */
+  async inputs(mode) {
+    if (mode == null) { const v = (await this._cmd('inputs', { quiet: true })).body.trim(); this.state.inputs = v.split(' ')[0]; return v; }
+    const r = await this._ok(`inputs ${mode}`, 'inputs'); this.state.inputs = r.body.trim().split(' ')[0]; return r.body.trim();
+  }
+  /** decode(true|false): Morse from the SQ wire's edges, decoded on the fox. */
+  async decode(on) {
+    if (on == null) { const v = (await this._cmd('decode', { quiet: true })).body.trim(); this.state.decode = v === 'on'; return this.state.decode; }
+    const r = await this._ok(`decode ${on ? 'on' : 'off'}`, 'decode'); this.state.decode = r.body.trim() === 'on'; return this.state.decode;
+  }
+  /** decoded() -> { now, wpm, bursts: [{ ms, text }] } — bursts changed since the last call, with the fox's ticks. */
+  async decoded() {
+    const r = await this._cmd('decoded', { timeoutMs: 3000, quiet: true });
+    if (/^error:/.test(r.body.trim())) this._blocked('decoded', r.body.trim().replace(/^error:\s*/, ''));
+    const lines = r.body.trim().split(/\r?\n/).filter(Boolean);
+    const head = /^now (\d+) (\d+)/.exec(lines[0] || '');
+    if (!head) throw new DeviceError(`decoded: unexpected reply ${JSON.stringify(lines[0] || '')}`, STATUS.REFUSED);
+    const bursts = lines.slice(1).map(l => { const m = /^(\d+) ?(.*)$/.exec(l); return m ? { ms: +m[1], text: m[2] } : null; }).filter(Boolean);
+    return { now: +head[1], wpm: +head[2], bursts };
+  }
+  /** keytest(n, onMs, offMs): key a bare carrier n times, for timing another fox's squelch. */
+  async keytest(n, onMs, offMs) {
+    this._needTx('keytest');
+    const r = await this._cmd(`keytest ${n} ${onMs} ${offMs}`, { timeoutMs: n * (onMs + offMs) + 4000 });
+    const b = r.body.trim(); if (!/^sent/.test(b)) this._blocked('keytest', b.replace(/^(error|usage):\s*/, ''));
+    return b;
   }
 
   // ---- the SQ wire -------------------------------------------------------

@@ -1,5 +1,31 @@
 # Roadmap
 
+## v0.15 — the demo piece (shipped)
+
+fox-hunt-web is the public demonstration of fox hunting: two foxes, one
+transmitting and one receiving on a laptop, the number climbs. Localising
+a fox properly is another project's job.
+
+- **Carrier-keyed Morse** (firmware 0.6.0 `keying`), decoded **on the
+  receiving fox** from its SQ wire (`decode`/`decoded`) — text over the
+  console with no audio path, so it works on any device that reaches the
+  console. The audio decoders stay as the fallback for tone foxes.
+- **Squelch timing** bench tool (`keytest` + Bench → Squelch timing):
+  measure how fast the SA868 squelch follows the carrier before trusting a
+  speed.
+- Demo beacon preset; optional expected-ID accuracy meter; bench pair
+  removed; `inputs` setting ahead of a Bluetooth console.
+
+## Next
+
+- **Bluetooth console** for the phone, when the fox hardware can do it:
+  a UART-style service carrying the same bytes, `FOX-<callsign>` as the
+  name, a `BleLink` beside `SerialLink`, `inputs` to turn either off.
+- **Next hardware rev** (ESP32-C5 fox): SQ routed to a GPIO and a
+  GND / AF_OUT / MIC_IN / 3V3 header — no soldering; a per-board pin map.
+- A recording of a real fox for tuning the audio decoders.
+
+
 One page, three jobs: a demo table, a test bench, and a hunter's pocket.
 Each release below is useful on its own. Items are sized so one can be an
 issue. Decisions already made are at the bottom so they don't get re-argued.
@@ -65,8 +91,8 @@ The simulated fox and session replay work everywhere.
 
 ## v0.7 / v0.8 — bench and firmware (shipped, except SSTV transmit)
 
-- **Bench pair** (0.8.0): two serial ports in one page, the connected fox
-  as receiver and a paired one as beacon; the whole chain on dummy loads.
+- ~~**Bench pair**~~ (0.8.0–0.14.0): two serial ports in one page. Removed in
+  0.15.0 — a browser drives one port at a time; two foxes are two tabs.
 - **SQ wire + `events`** (0.8.0, firmware 0.4.0): SA868 pin 1 to `D2`;
   firmware timestamps edges, `events` returns them; cycle timing uses them
   when the wire is declared, RSSI thresholds otherwise. An optional solder

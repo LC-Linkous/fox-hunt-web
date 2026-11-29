@@ -157,7 +157,10 @@ class SA868:
         return v
 
     def rssi_now(self):
-        return int(max(self.floor, self.strength()))
+        v = self.strength()
+        if self.sim.peer_keyed():
+            v = max(v, 235)         # a fox on the bench a few feet away
+        return int(max(self.floor, v))
 
     def squelch_open(self, at_ms=None):
         """Pin 1 (Audio ON / SQ): low while the signal clears the squelch setting."""
@@ -166,8 +169,13 @@ class SA868:
 
 class Sim:
     """One firmware run on simulated hardware. Use `Sim.boot()`; talk with `cmd()`."""
-    def __init__(self, tx_enabled=False, nvm=None, module=None, sq_wired=False):
-        self.clock = VirtualClock()
+    def __init__(self, tx_enabled=False, nvm=None, module=None, sq_wired=False, clock=None, peer=None, sq_latency_ms=0):
+        self.clock = clock or VirtualClock()
+        # a second Sim whose PTT pin this one hears: its keyed carrier shows up on this module's RSSI and SQ,
+        # after `sq_latency_ms` on the SQ pin (the SA868's squelch open/close time, the thing the bench measures)
+        self.peer = peer
+        self.sq_latency_ms = sq_latency_ms
+        self._sq_hist = []
         self.pins = {}
         self.pin_log = []
         self.tone_log = []
@@ -191,8 +199,30 @@ class Sim:
                 return self.sq_override
             if not self.sq_wired:
                 return True         # pulled up, nothing attached
-            return not self.module.squelch_open()
+            return not self.squelch_open_delayed()
         return True
+
+    def peer_keyed(self):
+        """Is the peer fox's carrier on our channel right now? (PTT low, same frequency.)"""
+        p = self.peer
+        if p is None or 'D3' not in p.pins or p.module.freq is None or self.module.freq is None:
+            return False
+        return (not p.pins['D3'].value) and abs(p.module.freq - self.module.freq) * 1000 <= (12.5 if self.module.bw else 6.25)
+
+    def squelch_open_delayed(self):
+        """The SQ pin as the module would drive it: the live carrier state, `sq_latency_ms` late."""
+        now = self.clock.ms
+        level = self.module.squelch_open() or self.peer_keyed()
+        h = self._sq_hist
+        if not h or h[-1][1] != level:
+            h.append((now, level))
+            if len(h) > 400:
+                del h[:200]
+        seen = False
+        for t, lv in h:
+            if t <= now - self.sq_latency_ms:
+                seen = lv
+        return seen
 
     def _modules(self):
         sim = self

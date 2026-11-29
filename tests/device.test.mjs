@@ -14,7 +14,7 @@ test('identify: a dual-band fox', async () => {
   const fox = await connected();
   assert.equal(fox.model, 'sa868-dual');
   assert.equal(fox.ident.board, 'xiao-esp32c3');
-  assert.deepEqual(fox.ident.build, [0, 5, 0]);
+  assert.deepEqual(fox.ident.build, [0, 6, 0]);
   assert.ok(fox.bandSet);
   assert.equal(fox.state.freq, 146.565);
   assert.ok(fox.ident.label.includes('dual-band'));
@@ -35,15 +35,15 @@ test('identify: a fox with no band set, then set it', async () => {
 });
 
 test('identifyDevice parses the version line', () => {
-  const d = identifyDevice('foxhunt 0.5.0 xiao-esp32c3 sa868-dual');
-  assert.deepEqual([d.ok, d.key, d.band, d.build], [true, 'sa868-dual', 'dual', [0, 5, 0]]);
-  assert.equal(identifyDevice('foxhunt 0.5.0 xiao-esp32c3 sa868-unset').key, 'sa868-unset');
+  const d = identifyDevice('foxhunt 0.6.0 xiao-esp32c3 sa868-dual');
+  assert.deepEqual([d.ok, d.key, d.band, d.build], [true, 'sa868-dual', 'dual', [0, 6, 0]]);
+  assert.equal(identifyDevice('foxhunt 0.6.0 xiao-esp32c3 sa868-unset').key, 'sa868-unset');
   assert.equal(identifyDevice('foxdemo 0.3.0 xiao-esp32c3 sa868-vhf').ok, true);   // the pre-rename firmware name
   assert.equal(identifyDevice('tinySA4_v1.4-252').ok, false);
-  assert.equal(identifyDevice('foxhunt 0.5.0 pico sa868-vhf').ok, false);
-  assert.equal(identifyDevice('foxhunt 0.5.0 xiao-esp32c3 sa818-vhf').ok, false);
+  assert.equal(identifyDevice('foxhunt 0.6.0 pico sa868-vhf').ok, false);
+  assert.equal(identifyDevice('foxhunt 0.6.0 xiao-esp32c3 sa818-vhf').ok, false);
   assert.deepEqual(parseVersion('1.10.3'), [1, 10, 3]);
-  assert.ok(buildAtLeast([0, 5, 0], FIRMWARE_FLOOR) && !buildAtLeast([0, 2, 9], FIRMWARE_FLOOR));
+  assert.ok(buildAtLeast([0, 6, 0], FIRMWARE_FLOOR) && !buildAtLeast([0, 2, 9], FIRMWARE_FLOOR));
 });
 
 test('classifyReply follows PROTOCOL.md', () => {
@@ -162,8 +162,24 @@ test('TX: rx stops the beacon and unkeys', async () => {
 test('identify rides out a chip reset on port open (boot banner lands on the first command)', async () => {
   const link = new DemoLink({ band: 'vhf', resetOnOpen: true }); const fox = new Fox(link);
   await link.open(); await fox.identify();
-  assert.equal(fox.model, 'sa868-vhf'); assert.deepEqual(fox.ident.build, [0, 5, 0]);
+  assert.equal(fox.model, 'sa868-vhf'); assert.deepEqual(fox.ident.build, [0, 6, 0]);
   assert.equal(fox.state.freq, 146.565);           // info parsed cleanly after the banner
   assert.equal(await fox.tune(146.52), 146.52);     // and the link is in step afterwards
   await link.close();
+});
+
+// ---------------------------------------------------------------- squelch timing report
+import { squelchReport } from '../js/sqtiming.js';
+test('squelchReport: on/off periods against the sent pulses, with the dit the jitter allows', () => {
+  const e = []; let t = 0; for (let i = 0; i < 5; i++) { e.push({ ms: t, on: true }); t += 200 + 15 + (i % 2) * 6; e.push({ ms: t, on: false }); t += 200 - 15 - (i % 2) * 6; }
+  const r = squelchReport(e, 200, 200);
+  assert.match(r, /10 edges, 5 carrier-on and 4 carrier-off periods/);
+  assert.match(r, /carrier seen on:\s+median 21[0-9] ms.*\(sent 200: \+1[0-9] ms\)/);
+  assert.match(r, /carrier seen off:.*\(sent 200: -1[0-9] ms\)/);
+  assert.match(r, /open − close delay: 1[0-9] ms/);
+  assert.match(r, /shortest safe dit about 40 ms, i\.e\. carrier-keyed Morse up to ~30 wpm/);
+  assert.match(squelchReport([{ ms: 0, on: true }], 200, 200), /only 1 edge seen/);
+  // a sloppy squelch: 60 ms of spread → a 180 ms dit, 6 wpm
+  const s = [{ ms: 0, on: true }, { ms: 230, on: false }, { ms: 400, on: true }, { ms: 690, on: false }, { ms: 800, on: true }, { ms: 1050, on: false }];
+  assert.match(squelchReport(s, 200, 200), /spread 60 ms → shortest safe dit about 180 ms, i\.e\. carrier-keyed Morse up to ~6 wpm/);
 });

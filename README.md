@@ -1,11 +1,15 @@
 # fox-hunt-web
 
-A browser front end for the DEF CON 34 fox. Plug the fox in over USB, open
-the page in Chrome or Edge, click Connect: tune 2 m or 70 cm, watch signal
-strength live, scan a list of channels for the one with a fox on it, decode a
-fox's Morse ID and SSTV pictures from the audio, log it all to CSV. With the
-transmit-enabled firmware and a license, key it, send Morse, and run it as a
-beacon. Nothing to install on the computer.
+A browser front end for the Ham Radio Village fox, and a demonstration of
+what fox hunting feels like: one fox transmits, another fox — reflashed as
+a receiver — is plugged into a laptop over USB, and the number climbs as
+you walk toward the first. Open the page in Chrome or Edge, click Connect:
+tune 2 m or 70 cm, watch signal strength live, scan a list of channels for
+the one with a fox on it, read the fox's Morse ID (decoded on the receiving
+fox from its carrier, or from the audio on a sound card), decode SSTV
+pictures, log it all. With the transmit-enabled firmware and a license, key
+a fox, send Morse, and run it as a beacon. Nothing to install on the
+computer. It shows how hunting works; it is not a direction finder.
 
 **Use it:** <https://lc-linkous.github.io/fox-hunt-web/>
 
@@ -79,14 +83,15 @@ ESP32 passes commands and answers between USB and the module's UART.
   firmware involved. The firmware's `volume` setting is that pad's level.
   See [Audio](#audio).
 
-## What it does (v0.13)
+## What it does (v0.15)
 
 Four tabs in the top bar: **Bench** (the sidebar — Receiver, Scan & seek,
 Audio, Session — with the Signal strength, Channels and Audio windows and
 the console), **Hunt** (one column for a phone: channel strip, RSSI and
 countdown, Seek/Pin/Rec, the plot, bearing capture and the bearings
-taken, the board, audio), **Transmit** (this fox, a second fox as the
-beacon, SSTV pictures; the Signal strength window and the console stay
+taken, the board, audio), **Transmit** (this fox: arm, key, Morse as tone
+or keyed carrier, the beacon with a one-click demo preset, squelch test
+pulses, SSTV pictures; the Signal strength window and the console stay
 visible) and **Setup** (the event's channels, this fox — module band,
 callsign, wires — this page, the firmware installer). Transmit is its own
 tab so nothing on the bench can key a fox by accident; a red **TX** tag in
@@ -264,19 +269,43 @@ kept on the board, and the carrier light next to it follows the pin.
 Leave it unticked on a fox without the wire: D2 is never read then. The
 fox's `squelch` setting decides what counts as a carrier.
 
-### Bench pair
+### Two foxes on the bench
 
-Two foxes on two USB ports, both on dummy loads, a few feet apart: one is
-the receiver (connected with the Connect button, everything on the page),
-the other the **beacon**, paired from the Bench pair section. The beacon
-fox needs the transmit-capable firmware (install it with *Transmit
-commands* ticked), a stored callsign, and the arm checkbox; then *Start
-beacon* runs its `fox` cycle, *Key 5 s* a bare carrier, *Tone* a test
-tone, and *= receiver* tunes it to wherever the receiver is. The receiver
-hears it like any fox: cycle timing, autoseek, the board, the CW decoder
-on the audio path, all without leaving the bench. Its commands show in the
-console prefixed `[B]`. In the simulation, *Pair a second fox* gives a
-simulated beacon the simulated receiver hears.
+A browser realistically drives one serial port at a time, so the two foxes
+of a bench test are run from two laptops, or two browser tabs on one
+laptop, each with its own fox: one page is the **receiver**, the other the
+**transmitter** (Transmit tab, TX-build firmware, a callsign, armed). Both
+on dummy loads a few feet apart. The receiver hears the transmitter like
+any fox: cycle timing, autoseek, the board, the decoders. (Up to 0.14 the
+page tried to hold both ports itself — the *bench pair* — and that is gone.)
+
+### Carrier-keyed Morse, decoded on the fox (firmware 0.6.0)
+
+A fox can send its Morse as **carrier keying** — PTT on for a dit or dah,
+off for the gap — instead of, or on top of, a tone (Transmit → *How Morse
+goes on the air*). The receiving fox's SQ wire then sees the Morse as
+carrier edges, and the firmware decodes it itself: tick *Decode on the fox*
+under Bench → Audio, and the text appears there, on the Hunt tab and in the
+decoded log, with no audio path, no sound card and no microphone — only
+the console, so it works on anything that can reach the console. A tone
+on top (`both`) keeps the beeps for anyone listening on a handheld.
+
+How fast the Morse can go is set by how fast the SA868's squelch follows
+the carrier, and that is a number to **measure before trusting the
+decoder**: on the receiving fox (SQ wire on, Live stopped) open Bench →
+*Squelch timing* and *Clear edges*; on the transmitting fox (armed) click
+*Squelch test pulses* — ten 200 ms carrier pulses, 200 ms apart; back on
+the receiver click *Read edges*. The report gives the on and off periods
+the wire saw against the 200 ms sent (the squelch's open and close
+delays), their spread, and the shortest dit that spread allows — the
+usable words-per-minute for carrier keying. Missing pulses mean the
+squelch's attack is longer than the pulse. If 12 wpm (a 100 ms dit) is
+not clean, slow the transmitter down or use tone Morse through the audio
+path instead.
+
+Type what the transmitter sends into Setup → *Expected ID* and the
+decoded text shows which characters matched — an accuracy meter for the
+bench, nothing the hunt needs.
 
 ## Layout
 
@@ -312,6 +341,7 @@ simulated beacon the simulated receiver hears.
 | `js/device/demo-link.js` | the simulated fox: same byte stream, three signals, a simulated transmitter at 1/10 real time |
 | `js/plot/rssi.js`, `scan.js`, `waterfall.js`, `audio.js` | the plots; `palettes.js` is tinysa-web's |
 | `js/hunt.js` | cycle timing, autoseek decisions, the board, callsign matching — no DOM, no device |
+| `js/sqtiming.js` | the squelch-timing report: SQ edges against a known pulse train → open/close delay, spread, usable dit |
 | `js/bearing.js`, `js/ui/compass.js`, `js/plot/polar.js` | bearing captures and the two-bearing fix; the heading source with manual fallback; the polar plot |
 | `js/ui/session.js`, `geo.js` | session save/parse and replay; location stamps |
 | `about.html` | platforms, what the firmware does, what the page keeps |
@@ -357,9 +387,15 @@ drops you to the REPL.
 
 ## On a phone
 
-Chrome for Android has Web Serial: a USB-OTG adapter (or a C-to-C cable on
-a phone that does host mode) into the fox's USB-C, open the page, Connect,
-pick the fox in the chooser. The fox draws under 100 mA in receive. The
+Honest status: **the phone is not a reliable host for the fox yet.** Chrome
+for Android has had Web Serial since 148, but the phone must become the USB
+host, and that depends on the phone and the cable — a C-to-C cable often
+fails to negotiate ("cannot switch to host"), a USB-OTG adapter works on
+most phones, and a sound card alongside needs a powered hub. A laptop is
+the demo platform; the phone path will be a Bluetooth console (`inputs`
+setting in the firmware, a BLE link on the page) once the fox hardware can
+do it. When the USB path does work on a phone: adapter into the fox's
+USB-C, open the page, Connect, pick the fox in the chooser. The fox draws under 100 mA in receive. The
 *Hunt* in the top bar gives the one-column layout for one-handed use;
 A phone without a headphone jack can still do audio: a USB-C hub (an OTG
 hub with two or more ports) carries the fox and a USB sound card at once,
@@ -415,7 +451,7 @@ the frame, plays the encoded tones out of the sound card into the SA868's
 `MIC_IN` pad (pin 18), unkeys, and puts the mic back to `pwm`. *Preview
 tones* plays the same audio without keying, for checking the wiring or
 feeding the decoder through a loopback. Set the sound card's output level
-so the SA868 is not over-deviated: start low, decode it on the bench pair,
+so the SA868 is not over-deviated: start low, decode it on the receiving fox,
 raise until the picture is clean. Firmware 0.5.0+.
 
 ### Two kinds of fox: tone and bare carrier
@@ -514,7 +550,7 @@ connected to the page, that connection is used.
 **By hand (Thonny):** *Download code.py*, open it in Thonny with the
 interpreter set to *CircuitPython (generic)* on the fox's port, *File →
 Save As… → CircuitPython device* as exactly `code.py`, Ctrl+D. A healthy
-first boot prints `foxhunt 0.5.0 xiao-esp32c3 sa868-unset` then `ch> `.
+first boot prints `foxhunt 0.6.0 xiao-esp32c3 sa868-unset` then `ch> `.
 Disconnect Thonny (it holds the port), then connect here and pick the
 module.
 

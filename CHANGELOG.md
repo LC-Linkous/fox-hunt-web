@@ -1,5 +1,45 @@
 # Changelog
 
+## v0.15.0 — the demo piece: carrier-keyed Morse decoded on the fox, squelch timing
+
+fox-hunt-web is now framed as what it is good at: the public demonstration
+of fox hunting — a transmitting fox, a receiving fox on a laptop, the
+number climbs. Firmware **0.6.0**.
+
+- **Carrier-keyed Morse.** Transmit → *How Morse goes on the air*: `tone`
+  (as before), `carrier` (PTT keyed per element, no tone) or `both`.
+  Firmware `keying`, persisted.
+- **Decoded on the receiving fox.** With the SQ wire on, firmware 0.6.0
+  decodes carrier-keyed Morse from the pin itself (`decode on`, polled with
+  `decoded`): the text shows under Bench → Audio → *On the fox*, on the
+  Hunt tab, and in the decoded log as `on the fox` lines. No sound card,
+  no microphone, no audio path — only the console. The page's timing
+  decoder (`CwTiming`) is ported to the firmware for it.
+- **Squelch timing.** Transmit → *Squelch test pulses* (`keytest 10 200
+  200`) on one fox, Bench → *Squelch timing* → *Clear edges* / *Read
+  edges* on the other: the on/off periods the wire saw against what was
+  sent, the open/close delay, the spread, and the shortest dit (and wpm)
+  it allows. This is the measurement that decides whether carrier keying
+  is usable at demo speed; take it before trusting the decoder.
+- **Demo preset** on Transmit: 800 Hz, 12 wpm, `<callsign> FOX` every
+  20 s.
+- **Expected ID** (Setup, optional): decoded text is shown with the
+  characters that match it marked — a bench accuracy meter.
+- **Bench pair removed.** A browser drives one serial port at a time; two
+  foxes on the bench are two tabs or two laptops. The Transmit tab is this
+  fox only.
+- Firmware `inputs usb|ble|both` (persisted) ahead of a Bluetooth console;
+  `info` reports `keying`, `inputs`, `decode`, `ble`.
+- README: the demo framing, the carrier-keyed path and the squelch
+  procedure, an honest *On a phone* section (the laptop is the platform
+  until a Bluetooth console exists).
+- Simulator: two `Sim`s on one clock with a `peer` whose PTT the other
+  hears on RSSI and SQ, with a squelch latency; tests for keying modes,
+  decoding at 10 wpm through 40 ms of latency, and `keytest` edges. The
+  simulated fox on the page answers `keying`, `keytest`, `decode`,
+  `decoded`. Tests: 55 node, 32 firmware, 16 page.
+
+
 ## v0.14.0 — the audio you can see: waterfall, carrier-keyed Morse
 
 - **Audio waterfall** is the Audio window's default view: the last 20 s of

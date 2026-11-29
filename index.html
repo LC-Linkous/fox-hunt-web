@@ -83,6 +83,18 @@
         <div class="tools"><button class="btn small" id="pinBtn" disabled title="Put the tuned frequency on the hunt board">Pin to board</button></div>
       </div>
     </section>
+    <section data-section="sqtest">
+      <h2><button type="button" aria-expanded="false">Squelch timing</button></h2>
+      <div class="body">
+        <p class="hint" style="margin:0 0 6px">How fast this fox's squelch follows a keyed carrier — the number that sets the Morse speed a carrier-keyed fox can use. On the <b>other</b> fox (Transmit tab), send <em>Squelch test pulses</em>; here, read the edges the SQ wire saw and compare them to the pattern.</p>
+        <div class="two-col">
+          <div class="field"><label for="sqtOn">Pulse on (ms)</label><input type="number" id="sqtOn" value="200" min="20" max="2000" step="10" style="width:100%"></div>
+          <div class="field"><label for="sqtOff">Pulse off (ms)</label><input type="number" id="sqtOff" value="200" min="20" max="2000" step="10" style="width:100%"></div>
+        </div>
+        <div class="tools"><button class="btn small" id="sqtClearBtn" disabled>Clear edges</button><button class="btn small" id="sqtReadBtn" disabled>Read edges</button></div>
+        <pre class="small" id="sqtOut" style="white-space:pre-wrap;margin:6px 0 0"></pre>
+      </div>
+    </section>
     <section data-section="scan">
       <h2><button type="button" aria-expanded="false">Scan &amp; seek</button></h2>
       <div class="body">
@@ -135,7 +147,8 @@
           <div class="field"><label for="cwTone">Tone pitch</label><div class="row"><input type="number" id="cwTone" value="800" min="300" max="1500" step="10"><span class="suffix">Hz</span></div></div>
           <div class="field"><label class="row check" style="margin-top:22px"><input type="checkbox" id="cwAuto" checked> <span>Find the pitch</span></label></div>
         </div>
-        <dl class="kv"><dt>Tone</dt><dd id="cwSignal">—</dd><dt>Carrier</dt><dd id="quietText">—</dd><dt>Speed</dt><dd id="cwWpm">—</dd></dl>
+        <dl class="kv"><dt>Tone</dt><dd id="cwSignal">—</dd><dt>Carrier</dt><dd id="quietText">—</dd><dt>Speed</dt><dd id="cwWpm">—</dd><dt>On the fox</dt><dd id="foxDecodeText">—</dd></dl>
+        <label class="row check"><input type="checkbox" id="foxDecodeChk" disabled> <span>Decode on the fox from the SQ wire <span class="hint">(carrier-keyed foxes; firmware 0.6.0, needs the wire; no audio path required)</span></span></label>
         <div class="tools"><button class="btn small" id="cwClearBtn">Clear text</button><button class="btn small" id="cwSaveBtn" disabled>Save text</button><button class="btn small" id="cwLogBtn" disabled title="Every decoded burst with its time, frequency and pitch">Save log</button></div>
         <div class="cw-log" id="cwLog" aria-label="Decoded bursts"></div>
         <label class="row check" style="margin-top:6px"><input type="checkbox" id="quietChk"> <span>Carrier detect also drives the burst countdown <span class="hint">(when no SQ wire is declared, and the audio is this fox's)</span></span></label>
@@ -228,6 +241,14 @@
           <div class="field"><label for="foxDelay">Seconds between cycles</label><input type="number" id="foxDelay" value="30" min="5" max="600" step="5" style="width:100%" disabled></div>
           <div class="stack"><button class="btn primary block" id="foxBtn" disabled aria-pressed="false">Start beacon</button></div>
           <dl class="kv"><dt>Beacon</dt><dd id="foxStatusLine">stopped</dd></dl>
+          <div class="field"><label for="txKeying">How Morse goes on the air</label><select id="txKeying" style="width:100%" disabled>
+            <option value="tone">tone — carrier held, a tone keys the elements</option>
+            <option value="carrier">carrier — PTT keyed per element, no tone (the RX fox decodes it from its SQ wire)</option>
+            <option value="both">both — PTT per element with the tone on (handhelds hear beeps, the SQ wire sees edges)</option></select>
+            <p class="hint">Kept on the board. Carrier modes need the SA868's squelch on the receiving side to follow the keying: measure it with the squelch test below before trusting a speed.</p></div>
+          <div class="tools"><button class="btn small" id="demoPresetBtn" disabled title="800 Hz, 12 wpm, '&lt;callsign&gt; FOX' every 20 s: the climb and the countdown show within a minute">Demo preset</button>
+            <button class="btn small" id="keytestBtn" disabled title="keytest 10 200 200: ten bare-carrier pulses for timing the other fox's squelch">Squelch test pulses</button></div>
+          <p class="hint" id="keytestNote"></p>
           <div id="sstvTxBlock">
           <span class="label group">Send a picture (SSTV)</span>
           <p class="hint" style="margin:0 0 6px">This page plays the SSTV tones out of a sound card wired to the SA868's <code>MIC_IN</code> pad (pin 18); the fox is told <code>mic line</code> so its own tone pin floats, then keyed for the frame. Firmware 0.5.0+. <em>Preview tones</em> plays without keying, for checking the wiring or feeding the decoder.</p>
@@ -248,31 +269,6 @@
           <p class="hint" id="sstvTxOff" hidden>SSTV transmit needs a sound card wired to MIC_IN: tick it under Setup → Wires on this fox once it is.</p>
         </div>
         <p class="hint" id="txStatus"></p>
-        </div>
-        <div class="setup-card" id="txCardPair">
-          <h2>A second fox as the beacon</h2>
-        <p class="hint" style="margin:0 0 8px">A second fox on another USB port is the <b>beacon</b>; the one connected above stays the <b>receiver</b> with everything on this page. Both on dummy loads, a few feet apart. Verifies a fox's TX, the cycle timing, autoseek and the decoders without going outside.</p>
-        <div class="tools"><button class="btn" id="pairBtn">Pair a second fox</button><span class="hint" id="pairStatus" style="align-self:center">not paired</span></div>
-        <div id="pairControls" hidden>
-          <dl class="kv"><dt>Beacon fox</dt><dd id="pairIdent">—</dd><dt>Firmware</dt><dd id="pairFw">—</dd><dt>Tuned</dt><dd id="pairFreq">—</dd><dt>Transmit</dt><dd id="pairTx">—</dd></dl>
-          <div class="field"><label for="pairCallsign">Callsign on the beacon</label>
-            <div class="row"><input type="text" id="pairCallsign" placeholder="N0CALL" maxlength="16" style="text-transform:uppercase"><button class="btn small" id="pairCallsignBtn">Save</button></div></div>
-          <label class="field" style="display:flex;gap:8px;align-items:flex-start"><input type="checkbox" id="pairArm" style="margin-top:3px"><span>Arm the beacon: I hold an amateur radio license, its callsign is mine or my event's, and a dummy load or antenna is on its RF port.</span></label>
-          <div class="field"><label for="pairFreqIn">Beacon frequency (MHz)</label>
-            <div class="row"><input type="number" id="pairFreqIn" step="0.0125" style="width:100%"><button class="btn small" id="pairTuneBtn" title="Tune the beacon">Tune</button><button class="btn small" id="pairFollowBtn" title="Tune the beacon to the receiver's frequency">= receiver</button></div></div>
-          <div class="two-col">
-            <div class="field"><label for="pairMsg">Message</label><input type="text" id="pairMsg" value="FOX" maxlength="40" style="text-transform:uppercase;width:100%"></div>
-            <div class="field"><label for="pairDelay">Seconds between</label><input type="number" id="pairDelay" value="30" min="5" max="600" step="5" style="width:100%"></div>
-          </div>
-          <div class="tools">
-            <button class="btn primary" id="pairFoxBtn" disabled aria-pressed="false">Start beacon</button>
-            <button class="btn small" id="pairKeyBtn" disabled title="tx on 5: a 5 s carrier from the beacon">Key 5 s</button>
-            <button class="btn small" id="pairToneBtn" disabled title="tone 800 500">Tone</button>
-          </div>
-          <dl class="kv"><dt>Beacon</dt><dd id="pairFoxLine">stopped</dd></dl>
-          <div class="stack"><button class="btn block" id="pairDropBtn">Unpair</button></div>
-        </div>
-        <p class="hint" id="pairNote"></p>
         </div>
       </div>
     </section>
@@ -320,6 +316,8 @@
           <p class="hint">Only tick this once a wire joins the SA868's SQ pad (module pin 1) to the XIAO's D2. The firmware then times carrier edges itself (<code>events</code>), and the cycle countdown comes from those instead of RSSI thresholds. Kept on the board.</p></div>
         <div class="field"><label class="row check"><input type="checkbox" id="wireAudioIn"> <span>AF_OUT (pin 3) → a sound card's input</span></label>
           <p class="hint">The audio the page decodes is this fox's receiver. Then noise quieting can drive the burst countdown too. Without it the Audio section still works from any other radio's headphone jack — just not tied to this fox's channel.</p></div>
+        <div class="field"><label for="expectedId">Expected ID (optional)</label><input type="text" id="expectedId" placeholder="W1AW FOX" maxlength="40" style="text-transform:uppercase;width:100%">
+          <p class="hint">What the transmitting fox sends, if you know it. Decoded text is then shown against it with the matching characters highlighted — an accuracy meter for the bench. Leave empty in the field.</p></div>
         <div class="field"><label class="row check"><input type="checkbox" id="wireAudioOut"> <span>A sound card's output → MIC_IN (pin 18)</span></label>
           <p class="hint">Needed only to send SSTV pictures from the page (transmit build). Shows the <em>Send a picture</em> block under Transmit.</p></div>
         <p class="hint" id="foxStatus"></p>
@@ -411,6 +409,7 @@
         <div class="row" style="justify-content:space-between;flex-wrap:wrap;gap:6px"><h2>Audio</h2><span class="row" style="gap:6px"><button class="btn small" id="hAudioBtn" aria-pressed="false">Audio off</button><button class="btn small" id="hListenBtn" aria-pressed="false" title="Hear the captured audio on this phone">Listen</button></span></div>
         <div class="markers-wrap" hidden><table class="markers board"><tbody id="hBoardBody"></tbody></table><p id="hBoardEmpty" hidden></p></div>
         <div class="cw-decoded small" id="hCwText"></div>
+        <div class="cw-decoded small" id="hFoxDecode" title="Decoded on the fox from the SQ wire"></div>
       </div>
     </section>
     <div class="plot-area">
@@ -498,7 +497,7 @@
 <footer>
   fox-hunt-web <span id="appVersion"></span> · Last updated <time id="updated" datetime="2026-10-20">2026-10-20</time> · Works in Chrome and Edge via Web Serial; audio decoding works in any browser. Page <a href="https://github.com/LC-Linkous/fox-hunt-web/blob/main/LICENSE">GPL-2.0</a>, firmware GPL-3.0.
   Maintained by <a href="https://github.com/LC-Linkous">LC Linkous</a>. For the <a href="https://github.com/HamRadioVillage/dc34fox">Ham Radio Village DC34 fox</a>; not affiliated with NiceRF or Seeed. No license is needed to listen; one is needed to transmit, and the firmware ships with transmit disabled.
-  <span class="fw"><b>Firmware:</b> <a href="#firmwareSection">install from this page</a>, or download <a id="fwLink" href="firmware/code.py" download="code.py">code.py</a> (firmware <span id="fwNeed">0.5.0</span>). Also on the <a href="https://github.com/LC-Linkous/fox-hunt-web/releases/latest">latest release</a>. Runs locally too: serve the folder and open it (<a href="about.html#local">how</a>).</span>
+  <span class="fw"><b>Firmware:</b> <a href="#firmwareSection">install from this page</a>, or download <a id="fwLink" href="firmware/code.py" download="code.py">code.py</a> (firmware <span id="fwNeed">0.6.0</span>). Also on the <a href="https://github.com/LC-Linkous/fox-hunt-web/releases/latest">latest release</a>. Runs locally too: serve the folder and open it (<a href="about.html#local">how</a>).</span>
 </footer>
 
 <script type="module" src="js/main.js"></script>

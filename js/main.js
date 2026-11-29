@@ -5,6 +5,7 @@ import { SerialLink, hasWebSerial } from './device/serial-link.js';
 import { DemoLink } from './device/demo-link.js';
 import { BAND_KEYS, inBands } from './device/models.js';
 import { fmtMHz, peakIndex } from './fmt.js';
+import { squelchReport } from './sqtiming.js';
 import { renderRssi } from './plot/rssi.js';
 import { renderScan } from './plot/scan.js';
 import { renderAudio, renderAudioWaterfall } from './plot/audio.js';
@@ -31,8 +32,8 @@ import { initSidebar } from './ui/sidebar.js';
 import { download, stamp, canvasPng } from './ui/export.js';
 import { createRecorder } from './ui/recorder.js';
 
-const APP_VERSION = '0.14.0';
-const FW_NEEDED = '0.5.0';
+const APP_VERSION = '0.15.0';
+const FW_NEEDED = '0.6.0';
 const BURST = 10;                 // readings per `rssi N` while the receiver runs (~1 s of data per round trip)
 const $ = id => document.getElementById(id);
 
@@ -49,7 +50,6 @@ const state = {
   captures: [], capturing: null, lastFix: null,
 };
 const board = createBoard();
-const pair = {};   // the bench pair's second fox; filled in below
 const sstvTx = { playout: createPlayout(), image: null, samples: null, mode: null, busy: false };   // SSTV transmit, wired up below
 const seeker = createSeeker();
 state.lut = buildLut(settings.palette);
@@ -106,6 +106,8 @@ function applyModel() {
   $('fwRssiCmd').textContent = fox ? (fox.state.rssiCmd || '—') : '—';
   $('fwNvm').textContent = fox ? (fox.state.nvm ? 'yes' : fox.state.nvm === false ? 'no (settings last until reboot)' : '—') : '—';
   $('sqWire').checked = !!fox?.state.sqWire; showSq();
+  $('foxDecodeChk').checked = !!fox?.state.decode; $('foxDecodeChk').disabled = !fox?.state.sqWire || (fox.ident.build?.[1] ?? 0) < 6;
+  $('sqtClearBtn').disabled = $('sqtReadBtn').disabled = !fox?.state.sqWire; showFoxDecode();
   if (fox) $('callsign').value = fox.state.callsign === 'N0CALL' ? '' : fox.state.callsign;
   $('tunedNow').textContent = set && Number.isFinite(fox.state.freq) ? fmtMHz(fox.state.freq) : '—';
   applyTx();
@@ -126,6 +128,10 @@ function applyTx() {
   $('txState').textContent = fox.state.keyed ? `keyed, ${fox.state.keyedLeft.toFixed(1)} s left` : armed ? 'armed' : 'disarmed';
   ['txPower', 'txWpm', 'keyBtn', 'toneBtn', 'morseText', 'morseBtn', 'foxMsg', 'foxDelay', 'foxBtn'].forEach(id => $(id).disabled = !armed);
   const quiet = id => document.activeElement !== $(id);   // a field being typed in keeps what is typed
+  const fw6 = (fox.ident.build?.[1] ?? 0) >= 6;   // `keying`, `keytest`, `decode` arrived in firmware 0.6.0
+  $('txKeying').disabled = !fw6; if (quiet('txKeying')) $('txKeying').value = fox.state.keying || 'tone';
+  $('demoPresetBtn').disabled = !armed; $('keytestBtn').disabled = !armed || !fw6;
+  $('keytestNote').textContent = fw6 ? $('keytestNote').textContent : 'needs firmware 0.6.0';
   if (quiet('txPower')) $('txPower').value = fox.state.power; if (quiet('txWpm')) $('txWpm').value = fox.state.wpm;
   if (!$('foxMsg').value) $('foxMsg').value = fox.state.foxmsg; if (quiet('foxDelay')) $('foxDelay').value = fox.state.foxdelay;
   if (!$('morseText').value && hasCall) $('morseText').value = `${cs} FOX`;
@@ -193,12 +199,11 @@ async function disconnect(silent) {
   const fox = state.fox; state.fox = null; state.demo = false; state.sqFeeder = null;
   $('bandSel').value = 'auto';   // the next fox is read, not overwritten
   if (!silent) await fox.link.close(); else try { await fox.link.close(); } catch {}
-  if (pair.fox && pair.demo) await pairDrop(false);   // a simulated beacon has no air to be heard on once its receiver is gone
   setStatus('Not connected', ''); applyModel(); chart.dirty = true;
 }
 $('connectBtn').addEventListener('click', () => state.fox ? disconnect() : connect(false));
 // a page closed or reloaded mid-TX: the firmware's own deadline unkeys within 60 s; this asks for receive right away where the browser still allows a write
-window.addEventListener('pagehide', () => { for (const f of [state.fox, pair.fox]) if (f?.state.txAvailable && (f.state.keyed || f.state.foxRunning)) { try { f.link.writeSync?.('rx\r\n'); } catch {} } });
+window.addEventListener('pagehide', () => { for (const f of [state.fox]) if (f?.state.txAvailable && (f.state.keyed || f.state.foxRunning)) { try { f.link.writeSync?.('rx\r\n'); } catch {} } });
 $('demoBtn').addEventListener('click', () => state.fox ? disconnect() : connect(true));
 $('bandSel').addEventListener('change', async () => {
   const v = $('bandSel').value; if (!state.fox || v === 'auto') return;
@@ -244,6 +249,50 @@ function takeSample(t, rssi, f) {
   $('rssiMax').textContent = state.max >= 0 ? String(state.max) : '—'; $('rssiMax').classList.remove('dim');
   chart.dirty = true;
 }
+// ---------------------------------------------------------------- Morse decoded on the fox (SQ wire)
+const foxDecode = { bursts: new Map(), lastPoll: 0 };
+const expectedId = () => (settings.expectedId || '').trim().toUpperCase();
+/** Shows `text` in `el`; the characters that line up with `expected` (best alignment anywhere in the text) are marked. */
+function markMatches(el, text, expected) {
+  el.textContent = '';
+  if (!expected || !text) { el.textContent = text; return; }
+  const t = text.toUpperCase(); let best = -1, bestN = 0;
+  for (let i = 0; i < t.length; i++) { let n = 0; for (let k = 0; k < expected.length && i + k < t.length; k++) if (t[i + k] === expected[k]) n++; if (n > bestN) { bestN = n; best = i; } }
+  for (let i = 0; i < text.length; i++) { const ok = best >= 0 && i >= best && i < best + expected.length && t[i] === expected[i - best]; const sp = document.createElement('span'); if (ok) sp.className = 'hit'; sp.textContent = text[i]; el.appendChild(sp); }
+  if (bestN) { const tail = document.createElement('span'); tail.className = 'dim'; tail.textContent = ` ${bestN}/${expected.length}`; el.appendChild(tail); }
+}
+function showFoxDecode() {
+  const list = [...foxDecode.bursts.values()].sort((x, y) => x.ms - y.ms).slice(-3);
+  const text = list.map(b => b.text.trim()).filter(Boolean).join(' · ');
+  const fox = state.fox;
+  markMatches($('foxDecodeText'), text || (fox?.state.decode ? 'listening' : !fox ? '—' : (fox.ident.build?.[1] ?? 0) < 6 ? 'needs firmware 0.6.0' : fox.state.sqWire ? 'off' : 'needs the SQ wire'), expectedId());
+  markMatches($('hFoxDecode'), list.length ? 'fox: ' + list[list.length - 1].text.trim() : '', expectedId());
+}
+async function pollDecoded() {
+  const fox = state.fox; if (!fox?.state.decode || Date.now() - foxDecode.lastPoll < 900) return;
+  foxDecode.lastPoll = Date.now();
+  const d = await fox.decoded();
+  for (const b of d.bursts) { const was = foxDecode.bursts.get(b.ms); foxDecode.bursts.set(b.ms, { ms: b.ms, text: b.text }); if (!was || was.text !== b.text) cwLogSet('fox', b.ms, b.text, d.wpm); if (b.text.length >= 4 && was?.text !== b.text) noteDecoded(b.text); }
+  while (foxDecode.bursts.size > 50) foxDecode.bursts.delete(foxDecode.bursts.keys().next().value);
+  if (d.bursts.length) showFoxDecode();
+}
+$('foxDecodeChk').addEventListener('change', async () => {
+  const fox = state.fox; if (!fox) return;
+  try { await fox.decode($('foxDecodeChk').checked); foxDecode.bursts.clear(); con.dim(`decode on the fox: ${fox.state.decode ? 'on — carrier-keyed Morse from the SQ wire' : 'off'}`); }
+  catch (e) { con.err('decode: ' + e.message); $('foxDecodeChk').checked = !!fox.state.decode; }
+  showFoxDecode();
+});
+$('expectedId').value = settings.expectedId || '';
+$('expectedId').addEventListener('change', () => { settings.expectedId = $('expectedId').value.trim().toUpperCase(); $('expectedId').value = settings.expectedId; saveSettings(); showFoxDecode(); });
+
+// squelch timing: the edges the SQ wire saw against a known pulse train from the other fox (Transmit → Squelch test pulses)
+$('sqtClearBtn').addEventListener('click', async () => { try { await state.fox.events(); $('sqtOut').textContent = 'edges cleared — send the pulses from the other fox, then Read edges'; } catch (e) { $('sqtOut').textContent = e.message; } });
+$('sqtReadBtn').addEventListener('click', async () => {
+  const fox = state.fox; if (!fox) return;
+  try { const ev = await fox.events(); $('sqtOut').textContent = squelchReport(ev.edges, parseFloat($('sqtOn').value), parseFloat($('sqtOff').value)); }
+  catch (e) { $('sqtOut').textContent = e.message; }
+});
+
 // ---------------------------------------------------------------- the SQ wire
 /** Carrier light and label from fox.state; the cycle tracker is told who owns its on/off. */
 function showSq() {
@@ -257,6 +306,7 @@ $('sqWire').addEventListener('change', async () => {
   try { await fox.sq($('sqWire').checked); con.dim(`sq ${$('sqWire').checked ? 'on: carrier edges now come from the wire' : 'off: cycle timing from RSSI thresholds'}`); state.sqFeeder = null; }
   catch (e) { con.err('sq: ' + e.message); $('sqWire').checked = !!fox.state.sqWire; }
   showSq(); chart.huntDirty = true;
+  $('foxDecodeChk').disabled = !fox.state.sqWire || (fox.ident.build?.[1] ?? 0) < 6; $('sqtClearBtn').disabled = $('sqtReadBtn').disabled = !fox.state.sqWire; if (!fox.state.sqWire) $('foxDecodeChk').checked = false; showFoxDecode();
 });
 /** One `events` round: hardware edges into the current channel's cycle tracker. Called about once a second while the receiver runs. */
 async function pollEvents() {
@@ -280,7 +330,7 @@ async function liveLoop() {
       const burst = await state.fox.rssiBurst(state.capturing ? 3 : BURST);   // short bursts while a bearing is being captured: the antenna is moving
       for (let i = 0; i < burst.n; i++) takeSample(burst.t0 + burst.ms[i], burst.rssi[i], burst.f);
       recorder.addBurst(burst, stampFor());
-      if (state.fox.state.sqWire) await pollEvents();
+      if (state.fox.state.sqWire) { await pollEvents(); await pollDecoded(); }
       got += burst.n; failures = 0; const dt = (performance.now() - since) / 1000; if (dt > 2) { state.rate = got / dt; $('rateNow').textContent = state.rate.toFixed(1) + ' / s'; got = 0; since = performance.now(); }
     } catch (e) { con.err('rssi: ' + e.message); if (++failures >= 5) { con.err('receiver stopped: five errors in a row (is the fox still there?)'); break; } await new Promise(r => setTimeout(r, 500)); }
   }
@@ -392,7 +442,6 @@ function renderHuntChannels() {
 function txStatusText() {
   const parts = [];
   const a = state.fox; if (a?.state.txAvailable) { if (a.state.foxRunning) parts.push(`beacon on ${fmtMHz(a.state.freq)} · ${a.state.foxCycles} cycle${a.state.foxCycles === 1 ? '' : 's'}`); else if (a.state.keyed || state.keyed) parts.push(`keyed on ${fmtMHz(a.state.freq)}${a.state.keyedLeft ? ` · ${a.state.keyedLeft.toFixed(0)} s left` : ''}`); }
-  const b = pair.fox; if (b?.state.txAvailable) { if (b.state.foxRunning) parts.push(`second fox: beacon on ${fmtMHz(b.state.freq)}`); else if (b.state.keyed) parts.push(`second fox: keyed on ${fmtMHz(b.state.freq)}`); }
   return parts;
 }
 function showTxTag() {
@@ -403,7 +452,7 @@ function showTxTag() {
 }
 function showTxStrip() {
   const a = state.fox, parts = txStatusText();
-  const light = $('txLight'); light.className = 'tx-light' + (parts.length ? ' on' : a?.state.armed || pair.fox?.state.armed ? ' armed' : '');
+  const light = $('txLight'); light.className = 'tx-light' + (parts.length ? ' on' : a?.state.armed ? ' armed' : '');
   $('txStripText').textContent = !a ? 'not connected' : !a.state.txAvailable ? 'this fox runs the receive-only build: nothing here can key it. The second-fox card still works with a TX-build fox.' : parts.length ? 'ON THE AIR — ' + parts.join(' · ') : a.state.armed ? `armed · ${a.state.callsign} · ${fmtMHz(a.state.freq)} · nothing keyed` : `disarmed · ${a.state.callsign === 'N0CALL' ? 'no callsign stored' : a.state.callsign} · tick the arm box to key`;
 }
 
@@ -472,7 +521,7 @@ async function seekLoop() {
       const f = seeker.channel(); if (f == null) { seekStatus('no channels: set a scan range first'); break; }
       if (f !== tuned) { await fox.tune(f); tuned = f; $('freq').value = f.toFixed(4); $('tunedNow').textContent = fmtMHz(f); state.cycle = board.get(f)?.cycle || createCycleTracker(); if (!state.seekDwelling) state.events.push({ t: Date.now(), label: fmtMHz(f) }); }
       const burst = await fox.rssiBurst(state.seekDwelling ? 10 : 3);
-      if (state.seekDwelling && fox.state.sqWire) await pollEvents();
+      if (state.seekDwelling && fox.state.sqWire) { await pollEvents(); await pollDecoded(); }
       let last = null;
       for (let i = 0; i < burst.n; i++) { const t = burst.t0 + burst.ms[i]; takeSample(t, burst.rssi[i], f); last = seeker.feed(t, burst.rssi[i]); if (last.action !== 'stay') break; }
       recorder.addBurst(burst, stampFor());
@@ -745,6 +794,27 @@ keyBtn.addEventListener('pointerdown', async e => {
 });
 const keyRelease = async () => { if (!keyHeld) return; keyHeld = false; try { await state.fox.keyOff(); } catch (err) { txErr(err); } keyBtn.setAttribute('aria-pressed', 'false'); keyBtn.textContent = 'Hold to key'; state.keyed = false; $('keyTimer').textContent = ''; applyTx(); };
 keyBtn.addEventListener('pointerup', keyRelease); keyBtn.addEventListener('pointercancel', keyRelease); keyBtn.addEventListener('lostpointercapture', keyRelease);
+$('txKeying').addEventListener('change', async () => {
+  const fox = state.fox; if (!fox) return;
+  try { await fox.keying($('txKeying').value); txNote(`keying: ${fox.state.keying}` + (fox.state.keying !== 'tone' ? ' — the receiving fox decodes this from its SQ wire (Bench → Audio → On the fox). Measure the squelch timing first if you have not' : '')); }
+  catch (e) { txErr(e); }
+  applyTx();
+});
+$('demoPresetBtn').addEventListener('click', async () => {
+  const fox = state.fox; if (!fox) return;
+  try {
+    await fox.wpm(12); $('txWpm').value = '12'; await fox.foxmsg('FOX'); $('foxMsg').value = 'FOX'; await fox.foxdelay(20); $('foxDelay').value = '20';
+    txNote(`demo preset: 800 Hz, 12 wpm, "${fox.state.callsign} FOX" with a 20 s pause between sends — Start beacon when the receiver is listening`);
+  } catch (e) { txErr(e); }
+  applyTx();
+});
+$('keytestBtn').addEventListener('click', async () => {
+  const fox = state.fox; if (!fox) return; stopLive(); stopScanLoop(); stopSeek();
+  $('keytestNote').textContent = 'sending ten 200 ms carrier pulses, 200 ms apart…'; $('keytestBtn').disabled = true;
+  try { const r = await fox.keytest(10, 200, 200); $('keytestNote').textContent = `${r} — now Read edges on the receiving fox (Bench → Squelch timing, pulse 200 / 200)`; }
+  catch (e) { $('keytestNote').textContent = e.message; txErr(e); }
+  applyTx();
+});
 $('toneBtn').addEventListener('click', async () => { stopLive(); stopSeek(); state.fox?.cancel(); try { $('toneBtn').disabled = true; txNote(await state.fox.tone(800, 500)); } catch (e) { txErr(e); } finally { $('toneBtn').disabled = !state.fox?.state.armed; } });
 $('morseBtn').addEventListener('click', async () => {
   const fox = state.fox, text = $('morseText').value.trim(); if (!fox || !text) return;
@@ -826,78 +896,6 @@ $('sstvSendBtn').addEventListener('click', async () => {
 });
 $('sstvStopBtn').addEventListener('click', () => { sstvTx.stopAsked = true; sstvTx.playout.stop(); });
 sstvTxRender();
-
-// ---------------------------------------------------------------- bench pair
-// A second fox, on its own port, as the beacon. Its commands go through the
-// same Fox class and the same gates; the console shows them prefixed [B].
-Object.assign(pair, { fox: null, demo: false, timer: null });
-const pairNote = t => { $('pairNote').textContent = t; $('pairNote').classList.remove('err'); };
-const pairErr = e => { $('pairNote').textContent = e.message || String(e); $('pairNote').classList.add('err'); con.err('[B] ' + (e.message || e)); };
-function showPair() {
-  showTxTag();
-  const b = pair.fox, on = !!b;
-  $('pairControls').hidden = !on; $('pairBtn').hidden = on;
-  $('pairStatus').textContent = on ? `${pair.demo ? 'simulated' : 'paired'} · ${b.ident.label}` : 'not paired';
-  if (!on) return;
-  $('pairIdent').textContent = `${b.ident.module}${b.state.moduleConnected === false ? ' — not responding' : ''}`;
-  $('pairFw').textContent = b.ident.firmware;
-  $('pairFreq').textContent = Number.isFinite(b.state.freq) ? fmtMHz(b.state.freq) : '—';
-  $('pairTx').textContent = !b.state.txAvailable ? 'disabled in this build (install the TX firmware on it)' : b.state.callsign === 'N0CALL' ? 'needs a callsign' : b.state.armed ? (b.state.keyed ? `keyed, ${b.state.keyedLeft.toFixed(1)} s left` : 'armed') : 'not armed';
-  $('pairCallsign').value = b.state.callsign === 'N0CALL' ? '' : b.state.callsign;
-  $('pairArm').checked = b.state.armed; $('pairArm').disabled = !b.state.txAvailable || b.state.callsign === 'N0CALL';
-  if (!$('pairFreqIn').value && Number.isFinite(b.state.freq)) $('pairFreqIn').value = b.state.freq.toFixed(4);
-  if (document.activeElement !== $('pairMsg') && !$('pairMsg').value) $('pairMsg').value = b.state.foxmsg || 'FOX';
-  if (document.activeElement !== $('pairDelay')) $('pairDelay').value = b.state.foxdelay || 30;
-  const live = b.state.txAvailable && b.state.armed;
-  ['pairFoxBtn', 'pairKeyBtn', 'pairToneBtn'].forEach(id => $(id).disabled = !live);
-  $('pairFoxBtn').textContent = b.state.foxRunning ? 'Stop beacon' : 'Start beacon'; $('pairFoxBtn').setAttribute('aria-pressed', String(b.state.foxRunning)); $('pairFoxBtn').classList.toggle('running', b.state.foxRunning);
-}
-async function pairConnect() {
-  if (pair.fox) return;
-  const demo = state.demo;   // a simulated receiver gets a simulated beacon; a real one gets a port chooser
-  const a = state.fox;
-  const link = demo ? new DemoLink({ band: a?.state.band || 'dual', txEnabled: true, callsign: 'N0CALL' }) : new SerialLink();
-  link.onTx = cmd => con.tx('[B] ' + cmd); link.onRx = (body, meta) => con.reply(body, meta);
-  if (!demo) link.onDrop = e => { con.err('[B] port error: ' + e.message); pairDrop(true); };
-  const b = new Fox(link); b.onWarning = t => con.err('[B] warning: ' + t);
-  try {
-    await link.open(); await b.identify();
-    if (!demo && a && a.link?.port && link.port === a.link.port) throw new Error('that is the receiver\'s port; pick the other fox');
-    if (!b.bandSet && a?.state.band) { con.dim(`[B] setting the module band to ${a.state.band}`); await b.band(a.state.band); }
-    pair.fox = b; pair.demo = demo; $('pairFreqIn').value = '';
-    if (a?.bandSet && Number.isFinite(a.state.freq) && b.bandSet) { try { await b.tune(a.state.freq); } catch {} }
-    showPair();
-    pairNote(demo ? 'a simulated beacon: when it keys, the simulated receiver hears it on its frequency (Morse at 1/10 real time)' : b.state.txAvailable ? 'paired. Store a callsign if it has none, arm, then start the beacon or key it' : 'paired, but this fox runs the receive-only build: install the firmware with "Transmit commands" ticked to use it as the beacon');
-    startPairPoll();
-  } catch (e) { pairErr(e); try { await link.close(); } catch {} }
-}
-async function pairDrop(silent) {
-  const b = pair.fox; if (!b) return; stopPairPoll();
-  if (!silent && b.state.txAvailable) { try { await b.rx(); } catch {} }
-  pair.fox = null; pair.demo = false;
-  try { await b.link.close(); } catch {}
-  showPair(); pairNote(silent ? 'the beacon fox dropped off' : 'unpaired');
-}
-function startPairPoll() { stopPairPoll(); pair.timer = setInterval(async () => { const b = pair.fox; if (!b) return; try { if (b.state.foxRunning) { const st = await b.foxStatus(); $('pairFoxLine').textContent = st.running ? `running · ${st.cycles} cycle${st.cycles === 1 ? '' : 's'} · next in ${st.nextS} s` : `stopped after ${st.cycles} cycles`; if (!st.running) showPair(); } else if (b.state.armed) { const t = await b.txStatus(); $('pairTx').textContent = t.keyed ? `keyed, ${t.left.toFixed(1)} s left` : 'armed'; } } catch (e) { /* the next tick tries again */ } }, 1500); }
-function stopPairPoll() { if (pair.timer) clearInterval(pair.timer); pair.timer = null; }
-$('pairBtn').addEventListener('click', pairConnect);
-$('pairDropBtn').addEventListener('click', () => pairDrop(false));
-$('pairCallsignBtn').addEventListener('click', async () => { const b = pair.fox; if (!b) return; try { const cs = await b.callsign($('pairCallsign').value.trim().toUpperCase() || 'N0CALL'); pairNote(`callsign on the beacon: ${cs}`); showPair(); } catch (e) { pairErr(e); } });
-$('pairArm').addEventListener('change', async () => { const b = pair.fox; if (!b) return; try { if ($('pairArm').checked) { await b.arm(); pairNote('beacon armed'); } else { await b.disarm(); pairNote('beacon disarmed'); } } catch (e) { pairErr(e); } showPair(); });
-async function pairTune(f) { const b = pair.fox; if (!b) return; try { const t = await b.tune(f); $('pairFreqIn').value = t.toFixed(4); pairNote(`beacon on ${fmtMHz(t)}`); showPair(); } catch (e) { pairErr(e); } }
-$('pairTuneBtn').addEventListener('click', () => pairTune(parseFloat($('pairFreqIn').value)));
-$('pairFollowBtn').addEventListener('click', () => { const f = state.fox?.state.freq; if (Number.isFinite(f)) pairTune(f); });
-$('pairFoxBtn').addEventListener('click', async () => {
-  const b = pair.fox; if (!b) return;
-  try {
-    if (b.state.foxRunning) { const n = await b.foxStop(); $('pairFoxLine').textContent = `stopped after ${n} cycle${n === 1 ? '' : 's'}`; pairNote('beacon stopped'); }
-    else { await b.foxmsg($('pairMsg').value); await b.foxdelay(parseInt($('pairDelay').value, 10)); await b.foxStart(); $('pairFoxLine').textContent = 'running'; pairNote(`beacon running: "${b.state.callsign} ${b.state.foxmsg}" every ${b.state.foxdelay} s — start the receiver on ${fmtMHz(b.state.freq)} to watch it`); }
-  } catch (e) { pairErr(e); }
-  showPair();
-});
-$('pairKeyBtn').addEventListener('click', async () => { const b = pair.fox; if (!b) return; try { await b.keyOn(5); pairNote('beacon keyed for 5 s'); } catch (e) { pairErr(e); } showPair(); });
-$('pairToneBtn').addEventListener('click', async () => { const b = pair.fox; if (!b) return; try { await b.tone(800, 500); pairNote('tone sent'); } catch (e) { pairErr(e); } });
-showPair();
 
 // ---------------------------------------------------------------- audio
 const capture = createCapture();
@@ -994,6 +992,16 @@ function cwLogChar(ch, src = 'tone') {
   const el = $('cwLog'); const line = cwLog.cur, id = `cwl${line.src}${line.t}`; let row = document.getElementById(id);
   if (!row) { row = document.createElement('div'); row.id = id; el.appendChild(row); while (el.children.length > 60) el.removeChild(el.firstChild); }
   row.innerHTML = `${new Date(line.t).toTimeString().slice(0, 8)} ${line.f != null ? line.f.toFixed(4) : '—'} ${line.src === 'tone' ? line.hz + ' Hz' : 'carrier'} ${line.wpm} wpm  <b></b>`; row.querySelector('b').textContent = line.text.trim();
+  el.scrollTop = el.scrollHeight; $('cwLogBtn').disabled = false;
+}
+/** A line in the decoded log written by the fox itself: one per burst, keyed on the fox's tick, replaced as the burst grows. */
+function cwLogSet(src, ms, text, wpm) {
+  let line = cwLog.lines.find(l => l.src === src && l.ms === ms);
+  if (!line) { line = { t: Date.now(), last: Date.now(), f: state.fox?.state.freq ?? null, src, ms, hz: 0, wpm, text: '' }; cwLog.lines.push(line); if (cwLog.lines.length > 500) cwLog.lines.shift(); }
+  line.text = text; line.last = Date.now(); line.wpm = wpm;
+  const el = $('cwLog'), id = `cwl${src}${ms}`; let row = document.getElementById(id);
+  if (!row) { row = document.createElement('div'); row.id = id; el.appendChild(row); while (el.children.length > 60) el.removeChild(el.firstChild); }
+  row.innerHTML = `${new Date(line.t).toTimeString().slice(0, 8)} ${line.f != null ? line.f.toFixed(4) : '—'} on the fox ${line.wpm} wpm  <b></b>`; row.querySelector('b').textContent = text.trim();
   el.scrollTop = el.scrollHeight; $('cwLogBtn').disabled = false;
 }
 $('cwLogBtn').addEventListener('click', () => download(`fox-cw-log-${stamp()}.txt`, new Blob([cwLog.lines.map(l => `${new Date(l.t).toISOString()}\t${l.f != null ? l.f.toFixed(4) : ''}\t${l.src}\t${l.hz}\t${l.wpm}\t${l.text.trim()}`).join('\n') + '\n'], { type: 'text/plain' })));
@@ -1103,7 +1111,7 @@ $('fwInstallBtn').addEventListener('click', async () => {
 async function sendManual(cmd) {
   if (!state.fox) { con.err('not connected'); return; }
   if (/\x03/.test(cmd)) { con.err('Ctrl+C is never sent: it would drop the fox to the REPL'); return; }
-  try { await state.fox.raw(cmd); if (/^(band|callsign|tune|bw|squelch|volume|tx|fox|power|wpm|foxmsg|foxdelay|rx|sq)\b/i.test(cmd)) { await state.fox.info(); applyModel(); } } catch (e) { con.err(e.message); }
+  try { await state.fox.raw(cmd); if (/^(band|callsign|tune|bw|squelch|volume|tx|fox|power|wpm|foxmsg|foxdelay|rx|sq|keying|decode|inputs|mic)\b/i.test(cmd)) { await state.fox.info(); applyModel(); } } catch (e) { con.err(e.message); }
 }
 
 // ---------------------------------------------------------------- drawing

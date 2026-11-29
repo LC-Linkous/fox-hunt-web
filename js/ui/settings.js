@@ -21,7 +21,8 @@ const DEFAULTS = {
   quieting: false,        // noise quieting from the audio path as a second carrier signal
   wireAudioIn: false,     // this fox's AF_OUT goes to the sound card the page listens to
   wireAudioOut: false,
-  listen: 0,              // listen level 0..1 for the captured audio (Audio section / hunt page)    // a sound card's output goes to this fox's MIC_IN (SSTV transmit)
+  listen: 0,
+  expectedId: '',         // what the transmitting fox sends, if known (Setup): decoded text is marked against it              // listen level 0..1 for the captured audio (Audio section / hunt page)    // a sound card's output goes to this fox's MIC_IN (SSTV transmit)
   seekMargin: 20, seekDwell: 30, seekPin: true,
   manualHeading: 0,       // the heading slider, for devices without a compass
 };

@@ -9,7 +9,7 @@ class Boot(unittest.TestCase):
     def test_boots_in_receive_with_band_unset(self):
         sim = Sim.boot()
         banner = sim.take()
-        self.assertIn('foxhunt 0.5.0 xiao-esp32c3 sa868-unset', sim.one('version'))
+        self.assertIn('foxhunt 0.6.0 xiao-esp32c3 sa868-unset', sim.one('version'))
         self.assertTrue(sim.pin('D3').value, 'PTT must be high (receive) after boot')
         self.assertTrue(sim.pin('D4').value, 'PD high: module awake')
         self.assertTrue(sim.pin('D10').value, 'LED on: module answered')
@@ -327,3 +327,75 @@ class MicLine(unittest.TestCase):
         self.assertEqual(sim.one('mic pwm'), 'pwm')
         self.assertTrue(sim.one('tx on 121').startswith('usage:'))
         sim.stop()
+
+
+class CarrierKeyedMorse(unittest.TestCase):
+    """Two foxes on one virtual clock: the TX keys its carrier per element, the RX decodes from its SQ pin."""
+
+    def pair(self, latency_ms=0, wpm=12):
+        from sim import VirtualClock
+        clock = VirtualClock()
+        tx = Sim(tx_enabled=True, clock=clock); tx.start(); tx.wait_prompt(5)
+        rxs = Sim(sq_wired=True, clock=clock, peer=tx, sq_latency_ms=latency_ms); rxs.start(); rxs.wait_prompt(5)
+        tx.cmd('callsign w1aw'); tx.cmd('band vhf'); tx.cmd('tx arm'); tx.cmd('wpm %d' % wpm)
+        rxs.cmd('band vhf'); rxs.cmd('tune 146.565'); rxs.cmd('sq on'); rxs.cmd('decode on')
+        return tx, rxs
+
+    def test_keying_modes_persist_and_gate(self):
+        sim = Sim.boot(tx_enabled=True)
+        self.assertEqual(sim.one('keying'), 'tone')
+        self.assertEqual(sim.one('keying carrier'), 'carrier'); self.assertEqual(sim.kv()['keying'], 'carrier')
+        self.assertTrue(sim.one('keying zap').startswith('usage:'))
+        self.assertEqual(sim.one('inputs'), 'usb'); self.assertIn('not in this build', sim.one('inputs both'))
+        nvm = sim.nvm; sim.stop()
+        sim2 = Sim.boot(nvm=nvm); self.assertEqual(sim2.kv()['keying'], 'carrier'); self.assertEqual(sim2.kv()['inputs'], 'both'); sim2.stop()
+
+    def test_decode_needs_the_wire(self):
+        sim = Sim.boot()
+        self.assertTrue(sim.one('decode on').startswith('error:'))
+        self.assertTrue(sim.one('decoded').startswith('error:'))
+        sim.stop()
+
+    def test_carrier_keyed_text_decodes_on_the_rx_fox(self):
+        tx, rxs = self.pair(latency_ms=0)
+        self.assertEqual(tx.one('keying carrier'), 'carrier')
+        r = tx.one('morse fox', real_timeout=20); self.assertTrue(r.startswith('sent'), r)
+        self.assertTrue(tx.pin('D3').value, 'unkeyed after the text')
+        self.assertEqual(len([e for e in tx.tone_log if e[0] == 'on']), 0, 'no tone in carrier mode')
+        rxs.idle(1500)
+        lines = rxs.cmd('decoded')
+        self.assertTrue(lines[0].startswith('now '), lines)
+        text = ' '.join(l.split(' ', 1)[1] for l in lines[1:])
+        self.assertIn('FOX', text, lines)
+        self.assertEqual(len(rxs.cmd('decoded')), 1, 'drained')
+        tx.stop(); rxs.stop()
+
+    def test_both_mode_keys_carrier_and_tone(self):
+        tx, rxs = self.pair()
+        tx.cmd('keying both')
+        tx.one('morse e', real_timeout=10)
+        ons = [e for e in tx.tone_log if e[0] == 'on']; self.assertEqual(len(ons), 1)
+        ptt_lows = [e for e in tx.pin_log if e[0] == 'D3' and len(e) == 3 and e[2] is False]
+        self.assertGreaterEqual(len(ptt_lows), 2, 'PTT went low for the deadline key and again for the element')
+        tx.stop(); rxs.stop()
+
+    def test_squelch_latency_still_decodes_at_10_wpm(self):
+        tx, rxs = self.pair(latency_ms=40, wpm=10)
+        tx.cmd('keying carrier')
+        tx.one('morse w1aw', real_timeout=30)
+        rxs.idle(1500)
+        lines = rxs.cmd('decoded'); text = ' '.join(l.split(' ', 1)[1] for l in lines[1:])
+        self.assertIn('W1AW', text, lines)
+        tx.stop(); rxs.stop()
+
+    def test_keytest_pattern_is_seen_as_events(self):
+        tx, rxs = self.pair(latency_ms=30)
+        rxs.cmd('events')
+        r = tx.one('keytest 5 200 200', real_timeout=20); self.assertTrue(r.startswith('sent 5'), r)
+        rxs.idle(200)
+        ev = rxs.cmd('events'); edges = [(int(a), int(b)) for a, b in (l.split() for l in ev[1:])]
+        ons = [t for t, b in edges if b == 1]; offs = [t for t, b in edges if b == 0]
+        self.assertEqual(len(ons), 5, edges); self.assertEqual(len(offs), 5, edges)
+        durs = [o - n for n, o in zip(ons, offs)]
+        self.assertTrue(all(abs(d - 200) <= 25 for d in durs), durs)
+        tx.stop(); rxs.stop()
