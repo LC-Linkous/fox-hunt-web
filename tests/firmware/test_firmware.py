@@ -9,7 +9,7 @@ class Boot(unittest.TestCase):
     def test_boots_in_receive_with_band_unset(self):
         sim = Sim.boot()
         banner = sim.take()
-        self.assertIn('foxhunt 0.6.0 xiao-esp32c3 sa868-unset', sim.one('version'))
+        self.assertIn('foxhunt 0.6.1 xiao-esp32c3 sa868-unset', sim.one('version'))
         self.assertTrue(sim.pin('D3').value, 'PTT must be high (receive) after boot')
         self.assertTrue(sim.pin('D4').value, 'PD high: module awake')
         self.assertTrue(sim.pin('D10').value, 'LED on: module answered')
@@ -158,7 +158,7 @@ class SqWire(unittest.TestCase):
         sim.module.carriers = [{'f': 146.565, 'rssi': 210, 'on': 0.05, 'period': 0.1, 'phase': 0}]
         sim.idle(20000)                                     # ~400 edges
         lines = sim.cmd('events')
-        self.assertLessEqual(len(lines) - 1, 64)
+        self.assertLessEqual(len(lines) - 1, 128)
         sim.stop()
 
 
@@ -376,7 +376,7 @@ class CarrierKeyedMorse(unittest.TestCase):
         tx.one('morse e', real_timeout=10)
         ons = [e for e in tx.tone_log if e[0] == 'on']; self.assertEqual(len(ons), 1)
         ptt_lows = [e for e in tx.pin_log if e[0] == 'D3' and len(e) == 3 and e[2] is False]
-        self.assertGreaterEqual(len(ptt_lows), 2, 'PTT went low for the deadline key and again for the element')
+        self.assertEqual(len(ptt_lows), 1, 'PTT went low once, for the element — no blip from key() first')
         tx.stop(); rxs.stop()
 
     def test_squelch_latency_still_decodes_at_10_wpm(self):
@@ -397,5 +397,181 @@ class CarrierKeyedMorse(unittest.TestCase):
         ons = [t for t, b in edges if b == 1]; offs = [t for t, b in edges if b == 0]
         self.assertEqual(len(ons), 5, edges); self.assertEqual(len(offs), 5, edges)
         durs = [o - n for n, o in zip(ons, offs)]
-        self.assertTrue(all(abs(d - 200) <= 25 for d in durs), durs)
+        # two threads advance one clock, so a sample can land late when the test host is busy: the mean is the measurement
+        self.assertAlmostEqual(sum(durs) / len(durs), 200, delta=12, msg=durs)
+        self.assertTrue(all(abs(d - 200) <= 45 for d in durs), durs)
         tx.stop(); rxs.stop()
+
+
+class SqDecoder(unittest.TestCase):
+    """The Morse decoder on the SQ pin, driven directly with scripted timings (decode off, so the main loop leaves it alone)."""
+
+    DIT = 100.0
+
+    def setUp(self):
+        self.sim = Sim.boot(sq_wired=True)
+        self.g = self.sim.globals
+        self.g['rx_reset'](fresh=True)
+
+    def tearDown(self):
+        self.sim.stop()
+
+    def elements(self, text, dit=None):
+        """[(on, ms), ...] for `text`, standard timing."""
+        dit = dit or self.DIT
+        out = []
+        for wi, word in enumerate(text.upper().split()):
+            if wi:
+                out.append((False, dit * 7))
+            for ci, ch in enumerate(word):
+                if ci:
+                    out.append((False, dit * 3))
+                for mi, m in enumerate(self.g['MORSE_MAP'][ch]):
+                    if mi:
+                        out.append((False, dit))
+                    out.append((True, dit if m == '.' else dit * 3))
+        return out
+
+    def feed(self, elems, t0=5000.0, step=None, tail=3000.0):
+        """Run the element list through rx_step: at every edge only (step=None) or sampled every `step` ms."""
+        rx_step = self.g['rx_step']
+        t = t0
+        if step is None:
+            rx_step(False, t)
+            for on, dur in elems:
+                rx_step(on, t)
+                t += dur
+            rx_step(False, t)
+            rx_step(False, t + tail)
+        else:
+            # a timeline of levels, sampled
+            spans = []
+            for on, dur in elems:
+                spans.append((t, t + dur, on)); t += dur
+            end = t + tail
+            s = t0
+            while s <= end:
+                lvl = any(a <= s < b and on for a, b, on in spans)
+                rx_step(lvl, s); s += step
+        return t
+
+    def text(self):
+        return ' / '.join(b[2].strip() for b in self.g['rx']['bursts'])
+
+    def test_edges_only_decodes_exactly(self):
+        self.feed(self.elements('PARIS'))
+        self.assertEqual(self.text(), 'PARIS')
+        self.assertAlmostEqual(self.g['rx']['dit'], 100.0, delta=1.0)
+
+    def test_sampled_coarsely_still_decodes(self):
+        self.feed(self.elements('W1AW FOX'), step=20)
+        self.assertEqual(self.text(), 'W1AW FOX')
+
+    def test_dropouts_inside_marks_are_glued(self):
+        elems = []
+        for on, dur in self.elements('CQ CQ'):
+            if on and dur > self.DIT * 2:
+                elems += [(True, dur / 2 - 10), (False, 20), (True, dur / 2 - 10)]   # a 20 ms hole in every dah
+            else:
+                elems.append((on, dur))
+        self.feed(elems)
+        self.assertEqual(self.text(), 'CQ CQ')
+
+    def test_a_spike_in_a_gap_does_not_merge_characters(self):
+        elems = []
+        for on, dur in self.elements('AB'):
+            if not on and dur >= self.DIT * 3:
+                elems += [(False, 100), (True, 15), (False, dur - 115)]   # a 15 ms blip inside the letter gap
+            else:
+                elems.append((on, dur))
+        self.feed(elems)
+        self.assertEqual(self.text(), 'AB')
+
+    def test_follows_the_sender_speed(self):
+        # 20 wpm (60 ms dit) after the default 100 ms, then 8 wpm (150 ms): the later words are right
+        t = self.feed(self.elements('CQ CQ CQ', dit=60), tail=0)
+        self.g['rx_step'](False, t + 3500)
+        self.assertTrue(self.text().endswith('CQ'), self.text())
+        self.assertAlmostEqual(self.g['rx']['dit'], 60, delta=8)
+        self.feed(self.elements('DE DE DE', dit=150), t0=t + 4000)
+        self.assertTrue(self.text().endswith('DE'), self.text())
+        self.assertAlmostEqual(self.g['rx']['dit'], 150, delta=15)
+
+    def test_bursts_are_split_by_quiet_and_drained_once(self):
+        t = self.feed(self.elements('ONE'), tail=0)
+        self.feed(self.elements('TWO'), t0=t + 4000)
+        rx = self.g['rx']
+        self.assertEqual([b[2].strip() for b in rx['bursts']], ['ONE', 'TWO'])
+        self.assertEqual(rx['bursts'][0][0], 5000)
+        self.assertEqual(len(rx['dirty']), 2)
+        # decoded() is the console form of the same: the burst lines, then nothing until something changes
+        self.sim.cmd('sq on')
+        self.g['state']['decode'] = True
+        lines = self.sim.cmd('decoded')
+        self.assertTrue(lines[0].startswith('now '))
+        self.assertEqual([l.split(' ', 1)[1].strip() for l in lines[1:]], ['ONE', 'TWO'])
+        self.assertEqual(len(self.sim.cmd('decoded')), 1)
+        self.assertEqual(self.sim.one('decode off'), 'off')
+
+    def test_decode_on_starts_fresh(self):
+        self.feed(self.elements('OLD'))
+        self.g['rx']['dit'] = 55.0
+        self.sim.cmd('sq on'); self.assertEqual(self.sim.one('decode on'), 'on')
+        self.assertEqual(self.g['rx']['bursts'], []); self.assertEqual(self.g['rx']['dirty'], [])
+        self.assertEqual(self.g['rx']['dit'], 100.0)
+        self.assertEqual(len(self.sim.cmd('decoded')), 1)
+
+    def test_long_noise_runs_do_not_become_letters(self):
+        # 12 marks in a row with dit gaps: no Morse character is that long; the symbol is dropped, nothing emitted
+        elems = []
+        for i in range(12):
+            if i:
+                elems.append((False, self.DIT))
+            elems.append((True, self.DIT))
+        self.feed(elems)
+        self.assertEqual(self.text(), '')
+
+
+class KeytestLimits(unittest.TestCase):
+    """`keytest` is a blocking key-down: it must respect the board's own limit, not just its arguments."""
+
+    def test_pattern_longer_than_the_limit_is_refused(self):
+        sim = Sim.boot(tx_enabled=True); sim.cmd('callsign w1aw'); sim.cmd('band vhf'); sim.cmd('tx arm')
+        r = sim.one('keytest 50 2000 2000')
+        self.assertTrue(r.startswith('error:') and 'limit' in r, r)
+        self.assertTrue(sim.pin('D3').value, 'never keyed')
+        sim.stop()
+
+    def test_deadline_aborts_a_running_pattern(self):
+        sim = Sim.boot(tx_enabled=True); sim.cmd('callsign w1aw'); sim.cmd('band vhf'); sim.cmd('tx arm')
+        sim.take(); sim.send('keytest 10 200 200')
+        sim.idle(1000)
+        sim.state['keyed_until'] = sim.clock.ms + 1       # the board's deadline arrives early (as `tx off` or the timer would)
+        out = sim.wait_prompt(20)
+        self.assertRegex(out, r'aborted after \d+: key-down limit')
+        self.assertTrue(sim.pin('D3').value, 'PTT high after the abort')
+        self.assertEqual(sim.one('tx'), 'armed')
+        sim.stop()
+
+    def test_pattern_starts_with_ptt_high_and_ends_unkeyed(self):
+        sim = Sim.boot(tx_enabled=True); sim.cmd('callsign w1aw'); sim.cmd('band vhf'); sim.cmd('tx arm')
+        n0 = len(sim.pin_log)
+        r = sim.one('keytest 3 100 100', real_timeout=10)
+        self.assertTrue(r.startswith('sent 3 x (100 on, 100 off)'), r)
+        lows = [e for e in sim.pin_log[n0:] if e[0] == 'D3' and len(e) == 3 and e[2] is False]
+        self.assertEqual(len(lows), 3, 'PTT low exactly once per pulse')
+        self.assertTrue(sim.pin('D3').value)
+        sim.stop()
+
+
+class CarrierModeAndMic(unittest.TestCase):
+    def test_carrier_morse_is_allowed_in_line_mode(self):
+        sim = Sim.boot(tx_enabled=True); sim.cmd('callsign w1aw'); sim.cmd('band vhf'); sim.cmd('tx arm')
+        sim.cmd('mic line')
+        self.assertTrue(sim.one('morse e').startswith('error:'), 'tone Morse needs the mic')
+        sim.cmd('keying carrier')
+        r = sim.one('morse e', real_timeout=10); self.assertTrue(r.startswith('sent'), r)
+        self.assertEqual([e for e in sim.tone_log if e[0] == 'on'], [])
+        sim.cmd('keying both')
+        self.assertTrue(sim.one('morse e').startswith('error:'), 'both needs the mic too')
+        sim.stop()

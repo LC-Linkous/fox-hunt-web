@@ -43,7 +43,7 @@ except (ImportError, AttributeError):
     NVM = None
 
 FW_NAME = "foxhunt"
-FW_VERSION = "0.6.0"
+FW_VERSION = "0.6.1"
 BOARD_NAME = "xiao-esp32c3"
 
 # ---------------------------------------------------------------- pin map
@@ -214,7 +214,7 @@ state = {
     "sq_events": [],            # [(ticks_ms, 1|0)] edges since the last `events`, newest last
     "decode": False,            # Morse from the SQ edges (rx_step) when on
 }
-SQ_EVENTS_MAX = 64
+SQ_EVENTS_MAX = 128
 if state["band"]:
     state["freq"] = BAND_DEFAULT_FREQ[state["band"]]
 
@@ -379,15 +379,16 @@ def tone_off():
         mic = init_pin(MIC_Pin, False)
 
 
-def key(seconds):
-    """Drive PTT low for up to `seconds`. The main loop unkeys at the deadline."""
+def key(seconds, ptt_low=True):
+    """Arm the key-down deadline for up to `seconds` and (unless told not to) drive PTT low. The main loop unkeys at the deadline."""
     global mic
     seconds = max(0.1, min(float(seconds), TX_KEY_MAX_S))
     state["keyed_until"] = ms() + int(seconds * 1000)
     if state["mic"] == "line" and mic is not None:
         mic.deinit()                # hi-Z: the sound card on the MIC_IN pad is the modulation
         mic = None
-    ptt.value = False
+    if ptt_low:
+        ptt.value = False
 
 
 def unkey():
@@ -459,9 +460,7 @@ def morse_start(text, keydown_s):
     morse["on"] = False
     morse["active"] = True
     morse["result"] = ""
-    key(keydown_s)                  # sets the deadline; in carrier modes PTT is raised again until the first mark
-    if state["keying"] != "tone":
-        ptt.value = True
+    key(keydown_s, ptt_low=(state["keying"] == "tone"))   # carrier modes: the deadline is set, PTT waits for the first mark
     morse["next_at"] = ms()
 
 
@@ -594,27 +593,37 @@ def sq_poll():
 MORSE_DECODE = {}
 for _k, _v in MORSE_MAP.items():
     MORSE_DECODE[_v] = _k
-rx = {"last": 0, "on": False, "dit": 100.0, "mark": 0.0, "space": 0.0, "pending": 0.0,
-      "symbol": "", "flushed_char": True, "flushed_word": True,
-      "bursts": [], "cur": None, "dirty": []}
+rx = {"last": 0, "on": False, "dit": 100.0, "mark": 0.0, "space": 0.0, "pending": 0.0, "space_before": 0.0,
+      "symbol": "", "overflow": False, "flushed_char": True, "flushed_word": True, "char_at": 0,
+      "marks": [], "bursts": [], "cur": None, "dirty": []}
+RX_MARKS_WINDOW = 6                 # recent mark lengths: with dits and dahs both present the shorter is the dit
 RX_BURST_GAP_MS = 3000
 RX_BURSTS_MAX = 20
 
 
-def rx_reset():
+def rx_reset(fresh=False):
+    """Back to idle between elements; `fresh` also forgets the bursts and the sender's speed (a new decode session)."""
+    rx["last"] = 0
     rx["on"] = False
-    rx["mark"] = rx["space"] = rx["pending"] = 0.0
+    rx["mark"] = rx["space"] = rx["pending"] = rx["space_before"] = 0.0
     rx["symbol"] = ""
+    rx["overflow"] = False
     rx["flushed_char"] = rx["flushed_word"] = True
     rx["cur"] = None
+    if fresh:
+        rx["dit"] = 100.0
+        rx["marks"] = []
+        rx["bursts"] = []
+        rx["dirty"] = []
 
 
-def rx_emit(ch, now):
+def rx_emit(ch, now, started=None):
+    """Append `ch` to the current burst (ended at `now`); a new burst starts at `started`, the key-up of its first character."""
     cur = rx["cur"]
     if cur is None or now - cur[1] > RX_BURST_GAP_MS:
         if ch == " ":
             return
-        cur = [now, now, ""]
+        cur = [started if started is not None else now, now, ""]
         rx["bursts"].append(cur)
         if len(rx["bursts"]) > RX_BURSTS_MAX:
             rx["bursts"].pop(0)
@@ -632,41 +641,62 @@ def rx_commit_mark():
         return
     mark = rx["pending"]
     rx["pending"] = 0.0
-    if mark >= max(10.0, rx["dit"] * 0.4):
-        is_dit = mark < rx["dit"] * 2
+    if mark < max(10.0, rx["dit"] * 0.4):
+        # a spike of noise, not an element: the gap it interrupted continues as if it had not happened
+        rx["space"] += mark + rx["space_before"]
+        rx["space_before"] = 0.0
+        return
+    is_dit = mark < rx["dit"] * 2
+    if not rx["overflow"]:
         rx["symbol"] += "." if is_dit else "-"
-        if len(rx["symbol"]) > 8:
-            rx["symbol"] = ""
-        r = mark / rx["dit"]
-        if (0.4 < r < 1.6) or (2 < r < 4.5):
-            rx["dit"] = max(30.0, min(300.0, rx["dit"] * 0.75 + (mark if is_dit else mark / 3) * 0.25))
+    if len(rx["symbol"]) > 8:             # nothing in Morse is that long: noise until the next character gap
+        rx["symbol"] = ""
+        rx["overflow"] = True
+    r = mark / rx["dit"]
+    if (0.4 < r < 1.6) or (2 < r < 4.5):
+        rx["dit"] = max(30.0, min(300.0, rx["dit"] * 0.75 + (mark if is_dit else mark / 3) * 0.25))
+    # the ratio rule above drifts with the sender but cannot tell a slow dit from a fast dah; the
+    # recent marks can: when two lengths are present, the shorter is the dit, whatever the clock said
+    marks = rx["marks"]
+    marks.append(mark)
+    if len(marks) > RX_MARKS_WINDOW:
+        marks.pop(0)
+    lo, hi = min(marks), max(marks)
+    if hi >= lo * 2.2:
+        rx["dit"] = max(30.0, min(300.0, rx["dit"] * 0.5 + (lo + hi / 3) * 0.25))
 
 
 def rx_spaces(now):
+    """Character and word gaps. Emitted text is stamped with the end of the last mark, not the sample time."""
     if rx["on"]:
         return
-    if not rx["flushed_char"] and rx["space"] >= rx["dit"] * 2.5 and rx["symbol"]:
-        ch = MORSE_DECODE.get(rx["symbol"], "?")
-        rx["symbol"] = ""
+    ended = now - rx["space"]
+    if not rx["flushed_char"] and rx["space"] >= rx["dit"] * 2.5:
         rx["flushed_char"] = True
-        rx_emit(ch, now)
+        if rx["overflow"]:
+            rx["overflow"] = False
+            rx["symbol"] = ""
+        elif rx["symbol"]:
+            ch = MORSE_DECODE.get(rx["symbol"], "?")
+            rx["symbol"] = ""
+            rx_emit(ch, ended, rx["char_at"])
     if not rx["flushed_word"] and rx["space"] >= rx["dit"] * 6:
         rx["flushed_word"] = True
-        rx_emit(" ", now)
+        rx_emit(" ", ended)
 
 
 def rx_step(on, now):
-    dt = now - rx["last"] if rx["last"] else 0
+    """One sample of the SQ pin at `now`. The time since the last sample belongs to the level seen then, so
+    feeding the decoder only at the edges (as `events` records them) is exact, and dense polling is no worse."""
+    dt = now - rx["last"] if rx["last"] else 0      # ms() never wraps, so a long quiet is just a long space
     rx["last"] = now
-    if dt > 1000:
-        dt = 1000
+    if rx["on"]:
+        rx["mark"] += dt
+    else:
+        rx["space"] += dt
+        rx_commit_mark()
+        rx_spaces(now)
     if on == rx["on"]:
-        if on:
-            rx["mark"] += dt
-        else:
-            rx["space"] += dt
-            rx_commit_mark()
-            rx_spaces(now)
         return
     if on:
         if rx["pending"]:           # a dropout inside a mark: glue the halves
@@ -675,9 +705,11 @@ def rx_step(on, now):
             rx["space"] = 0.0
             rx["on"] = True
             return
-        rx_spaces(now)
+        rx["space_before"] = rx["space"]
         rx["space"] = 0.0
         rx["mark"] = 0.0
+        if rx["flushed_char"]:
+            rx["char_at"] = now     # the first mark of a character: a burst that starts here is stamped here
         rx["flushed_char"] = rx["flushed_word"] = False
     else:
         rx["pending"] = rx["mark"]
@@ -699,7 +731,7 @@ def cmd_decode(args):
         out("error: the SQ wire is not enabled; send `sq on` first")
         return
     state["decode"] = (w == "on")
-    rx_reset()
+    rx_reset(fresh=(w == "on"))
     out(w)
 
 
@@ -1092,11 +1124,12 @@ def cmd_keytest(args):
     if not (1 <= n <= 50 and 20 <= on_ms <= 2000 and 20 <= off_ms <= 2000):
         out("usage: keytest {count 1..50} {on_ms 20..2000} {off_ms 20..2000}")
         return
+    if n * (on_ms + off_ms) > (TX_KEY_MAX_S - 1) * 1000:
+        out("error: %d x (%d + %d) ms is longer than the %d s key-down limit" % (n, on_ms, off_ms, TX_KEY_MAX_S))
+        return
     if tx_refuse():
         return
-    total = n * (on_ms + off_ms) / 1000.0 + 1
-    key(total)
-    ptt.value = True                # key() lowered PTT; the pattern starts with it high
+    key(n * (on_ms + off_ms) / 1000.0 + 1, ptt_low=False)   # the deadline only; the pattern starts with PTT high
     delay(300)
     t0 = ms()
     for i in range(n):
@@ -1104,6 +1137,10 @@ def cmd_keytest(args):
         delay(on_ms)
         ptt.value = True
         delay(off_ms)
+        if not keyed() or ms() >= state["keyed_until"]:    # the deadline is the board's, not the pattern's
+            unkey()
+            out("aborted after %d: key-down limit" % (i + 1))
+            return
         if supervisor.runtime.serial_bytes_available:
             unkey()
             out("aborted after %d" % (i + 1))
@@ -1145,8 +1182,8 @@ def cmd_inputs(args):
 
 def cmd_morse(args):
     """morse {text}: key, send the text in Morse at `wpm`, unkey."""
-    if state["mic"] == "line":
-        out("error: mic is in line mode; send `mic pwm` for Morse")
+    if state["mic"] == "line" and state["keying"] != "carrier":
+        out("error: mic is in line mode; send `mic pwm` for Morse (or `keying carrier`)")
         return
     if not args:
         out("usage: morse {text}")
@@ -1207,8 +1244,8 @@ def cmd_fox(args):
     if w == "start":
         if tx_refuse():
             return
-        if state["mic"] == "line":
-            out("error: mic is in line mode; send `mic pwm` for the beacon")
+        if state["mic"] == "line" and state["keying"] != "carrier":
+            out("error: mic is in line mode; send `mic pwm` for the beacon (or `keying carrier`)")
             return
         state["fox_running"] = True
         state["fox_cycles"] = 0

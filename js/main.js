@@ -32,8 +32,8 @@ import { initSidebar } from './ui/sidebar.js';
 import { download, stamp, canvasPng } from './ui/export.js';
 import { createRecorder } from './ui/recorder.js';
 
-const APP_VERSION = '0.15.0';
-const FW_NEEDED = '0.6.0';
+const APP_VERSION = '0.15.1';
+const FW_NEEDED = '0.6.1';
 const BURST = 10;                 // readings per `rssi N` while the receiver runs (~1 s of data per round trip)
 const $ = id => document.getElementById(id);
 
@@ -107,6 +107,7 @@ function applyModel() {
   $('fwNvm').textContent = fox ? (fox.state.nvm ? 'yes' : fox.state.nvm === false ? 'no (settings last until reboot)' : '—') : '—';
   $('sqWire').checked = !!fox?.state.sqWire; showSq();
   $('foxDecodeChk').checked = !!fox?.state.decode; $('foxDecodeChk').disabled = !fox?.state.sqWire || (fox.ident.build?.[1] ?? 0) < 6;
+  if (fox !== foxDecode.fox) { foxDecode.fox = fox; foxDecode.bursts.clear(); if (fox?.state.decode) startDecodePoll(); else stopDecodePoll(); }
   $('sqtClearBtn').disabled = $('sqtReadBtn').disabled = !fox?.state.sqWire; showFoxDecode();
   if (fox) $('callsign').value = fox.state.callsign === 'N0CALL' ? '' : fox.state.callsign;
   $('tunedNow').textContent = set && Number.isFinite(fox.state.freq) ? fmtMHz(fox.state.freq) : '—';
@@ -194,7 +195,7 @@ async function connect(demo) {
 }
 async function disconnect(silent) {
   if (!state.fox) return;
-  stopLive(); stopScanLoop(); stopTxPoll(); stopSeek();
+  stopLive(); stopScanLoop(); stopTxPoll(); stopSeek(); stopDecodePoll();
   if (!silent && state.fox.state.txAvailable) { try { await state.fox.rx(); } catch {} }   // beacon off, unkeyed, before the port closes
   const fox = state.fox; state.fox = null; state.demo = false; state.sqFeeder = null;
   $('bandSel').value = 'auto';   // the next fox is read, not overwritten
@@ -250,7 +251,10 @@ function takeSample(t, rssi, f) {
   chart.dirty = true;
 }
 // ---------------------------------------------------------------- Morse decoded on the fox (SQ wire)
-const foxDecode = { bursts: new Map(), lastPoll: 0 };
+const foxDecode = { bursts: new Map(), lastPoll: 0, timer: null };
+/** The fox decodes on its own; the page asks about once a second whether the fox is live, seeking or idle (one command at a time on the link). */
+function startDecodePoll() { stopDecodePoll(); foxDecode.timer = setInterval(() => { pollDecoded().catch(e => con.err('decoded: ' + e.message)); }, 1000); }
+function stopDecodePoll() { if (foxDecode.timer) clearInterval(foxDecode.timer); foxDecode.timer = null; }
 const expectedId = () => (settings.expectedId || '').trim().toUpperCase();
 /** Shows `text` in `el`; the characters that line up with `expected` (best alignment anywhere in the text) are marked. */
 function markMatches(el, text, expected) {
@@ -269,7 +273,7 @@ function showFoxDecode() {
   markMatches($('hFoxDecode'), list.length ? 'fox: ' + list[list.length - 1].text.trim() : '', expectedId());
 }
 async function pollDecoded() {
-  const fox = state.fox; if (!fox?.state.decode || Date.now() - foxDecode.lastPoll < 900) return;
+  const fox = state.fox; if (!fox?.state.decode || state.scanning || Date.now() - foxDecode.lastPoll < 900) return;
   foxDecode.lastPoll = Date.now();
   const d = await fox.decoded();
   for (const b of d.bursts) { const was = foxDecode.bursts.get(b.ms); foxDecode.bursts.set(b.ms, { ms: b.ms, text: b.text }); if (!was || was.text !== b.text) cwLogSet('fox', b.ms, b.text, d.wpm); if (b.text.length >= 4 && was?.text !== b.text) noteDecoded(b.text); }
@@ -278,7 +282,7 @@ async function pollDecoded() {
 }
 $('foxDecodeChk').addEventListener('change', async () => {
   const fox = state.fox; if (!fox) return;
-  try { await fox.decode($('foxDecodeChk').checked); foxDecode.bursts.clear(); con.dim(`decode on the fox: ${fox.state.decode ? 'on — carrier-keyed Morse from the SQ wire' : 'off'}`); }
+  try { await fox.decode($('foxDecodeChk').checked); foxDecode.bursts.clear(); if (fox.state.decode) startDecodePoll(); else stopDecodePoll(); con.dim(`decode on the fox: ${fox.state.decode ? 'on — carrier-keyed Morse from the SQ wire' : 'off'}`); }
   catch (e) { con.err('decode: ' + e.message); $('foxDecodeChk').checked = !!fox.state.decode; }
   showFoxDecode();
 });

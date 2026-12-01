@@ -130,6 +130,7 @@ present (D2 becomes a pulled-up input; persisted in NVM, byte 28/29) and
 appended when NVM is unavailable.
 
 ### `events`
+(Up to 128 edges are kept; `keytest 50 …` makes 100.)
 The carrier edges seen since the last `events`, oldest first, then clears
 them. First line `now {ticks_ms} carrier|quiet` gives the fox's own
 millisecond tick and the live level; each following line is
@@ -146,9 +147,17 @@ merge.
 
 ### `decode [on|off]` (firmware 0.6.0+)
 Morse decoding from the SQ pin, on the fox: needs `sq on`. The timing
-decoder holds a mark until a gap longer than 0.3 dit, glues dropouts, drops
-runs over 8 elements, and follows the sender's dit from 30 to 300 ms.
-Bursts are separated by 3 s of quiet. Nothing is printed unasked.
+decoder holds a mark until a gap longer than 0.3 dit, glues dropouts, lets
+a spike shorter than 0.4 dit pass without breaking the gap it landed in,
+treats a run of more than 8 elements as noise until the next character
+gap, and follows the sender's dit from 30 to 300 ms — by the ratio of each
+mark to the current dit, and, when the last six marks hold two lengths,
+by the shorter one (so a sender that slows by more than 2× is picked up
+rather than read as all dahs). Time between samples belongs to the level
+seen at the previous sample, so the decoder is exact when fed only at the
+edges. Bursts are separated by 3 s of quiet; a burst's start is the key-up
+of its first character. `decode on` starts fresh (bursts, speed). Nothing
+is printed unasked.
 
 ### `decoded` (firmware 0.6.0+)
 First line `now {ticks} {wpm}` (the fox's clock and its current speed
@@ -228,9 +237,12 @@ the elements as carrier edges and can decode them (`decode`). `both`:
 carrier keyed with the tone on top. Persisted in NVM. Refused while keyed.
 
 ### `keytest {count 1..50} {on_ms 20..2000} {off_ms 20..2000}` (firmware 0.6.0+)
-Needs arming. Keys a bare carrier `count` times for `on_ms`, `off_ms`
-between, after a 300 ms lead-in with the carrier on; reply
-`sent 10 x (200 on, 200 off) in 4000 ms`. A byte on the console aborts it.
+Needs arming. After a 300 ms lead-in with PTT high, keys a bare carrier
+`count` times for `on_ms`, `off_ms` between; reply
+`sent 10 x (200 on, 200 off) in 4000 ms`. The whole pattern must fit the
+key-down limit (`error: … longer than the 120 s key-down limit`), and the
+board's own deadline still applies while it runs (`aborted after N:
+key-down limit`). A byte on the console aborts it too (`aborted after N`).
 For measuring the receiving fox's squelch response with its `events`.
 
 ### `power low|high`

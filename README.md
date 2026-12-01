@@ -550,7 +550,7 @@ connected to the page, that connection is used.
 **By hand (Thonny):** *Download code.py*, open it in Thonny with the
 interpreter set to *CircuitPython (generic)* on the fox's port, *File →
 Save As… → CircuitPython device* as exactly `code.py`, Ctrl+D. A healthy
-first boot prints `foxhunt 0.6.0 xiao-esp32c3 sa868-unset` then `ch> `.
+first boot prints `foxhunt 0.6.1 xiao-esp32c3 sa868-unset` then `ch> `.
 Disconnect Thonny (it holds the port), then connect here and pick the
 module.
 

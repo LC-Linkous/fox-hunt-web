@@ -14,7 +14,7 @@ test('identify: a dual-band fox', async () => {
   const fox = await connected();
   assert.equal(fox.model, 'sa868-dual');
   assert.equal(fox.ident.board, 'xiao-esp32c3');
-  assert.deepEqual(fox.ident.build, [0, 6, 0]);
+  assert.deepEqual(fox.ident.build, [0, 6, 1]);
   assert.ok(fox.bandSet);
   assert.equal(fox.state.freq, 146.565);
   assert.ok(fox.ident.label.includes('dual-band'));
@@ -35,15 +35,15 @@ test('identify: a fox with no band set, then set it', async () => {
 });
 
 test('identifyDevice parses the version line', () => {
-  const d = identifyDevice('foxhunt 0.6.0 xiao-esp32c3 sa868-dual');
-  assert.deepEqual([d.ok, d.key, d.band, d.build], [true, 'sa868-dual', 'dual', [0, 6, 0]]);
-  assert.equal(identifyDevice('foxhunt 0.6.0 xiao-esp32c3 sa868-unset').key, 'sa868-unset');
+  const d = identifyDevice('foxhunt 0.6.1 xiao-esp32c3 sa868-dual');
+  assert.deepEqual([d.ok, d.key, d.band, d.build], [true, 'sa868-dual', 'dual', [0, 6, 1]]);
+  assert.equal(identifyDevice('foxhunt 0.6.1 xiao-esp32c3 sa868-unset').key, 'sa868-unset');
   assert.equal(identifyDevice('foxdemo 0.3.0 xiao-esp32c3 sa868-vhf').ok, true);   // the pre-rename firmware name
   assert.equal(identifyDevice('tinySA4_v1.4-252').ok, false);
-  assert.equal(identifyDevice('foxhunt 0.6.0 pico sa868-vhf').ok, false);
-  assert.equal(identifyDevice('foxhunt 0.6.0 xiao-esp32c3 sa818-vhf').ok, false);
+  assert.equal(identifyDevice('foxhunt 0.6.1 pico sa868-vhf').ok, false);
+  assert.equal(identifyDevice('foxhunt 0.6.1 xiao-esp32c3 sa818-vhf').ok, false);
   assert.deepEqual(parseVersion('1.10.3'), [1, 10, 3]);
-  assert.ok(buildAtLeast([0, 6, 0], FIRMWARE_FLOOR) && !buildAtLeast([0, 2, 9], FIRMWARE_FLOOR));
+  assert.ok(buildAtLeast([0, 6, 1], FIRMWARE_FLOOR) && !buildAtLeast([0, 2, 9], FIRMWARE_FLOOR));
 });
 
 test('classifyReply follows PROTOCOL.md', () => {
@@ -162,7 +162,7 @@ test('TX: rx stops the beacon and unkeys', async () => {
 test('identify rides out a chip reset on port open (boot banner lands on the first command)', async () => {
   const link = new DemoLink({ band: 'vhf', resetOnOpen: true }); const fox = new Fox(link);
   await link.open(); await fox.identify();
-  assert.equal(fox.model, 'sa868-vhf'); assert.deepEqual(fox.ident.build, [0, 6, 0]);
+  assert.equal(fox.model, 'sa868-vhf'); assert.deepEqual(fox.ident.build, [0, 6, 1]);
   assert.equal(fox.state.freq, 146.565);           // info parsed cleanly after the banner
   assert.equal(await fox.tune(146.52), 146.52);     // and the link is in step afterwards
   await link.close();
@@ -182,4 +182,63 @@ test('squelchReport: on/off periods against the sent pulses, with the dit the ji
   // a sloppy squelch: 60 ms of spread → a 180 ms dit, 6 wpm
   const s = [{ ms: 0, on: true }, { ms: 230, on: false }, { ms: 400, on: true }, { ms: 690, on: false }, { ms: 800, on: true }, { ms: 1050, on: false }];
   assert.match(squelchReport(s, 200, 200), /spread 60 ms → shortest safe dit about 180 ms, i\.e\. carrier-keyed Morse up to ~6 wpm/);
+});
+
+test('squelchReport: a long wait before the train and a stray burst are not pulses', () => {
+  const e = [{ ms: 0, on: false }, { ms: 9000, on: true }, { ms: 9210, on: false }, { ms: 9400, on: true }, { ms: 9612, on: false }, { ms: 20000, on: true }, { ms: 32000, on: false }];
+  const r = squelchReport(e, 200, 200);
+  assert.match(r, /2 carrier-on and 1 carrier-off periods/);
+  assert.match(r, /carrier seen on:\s+median 21[0-9] ms/);
+  assert.match(r, /3 periods much longer than the pulses ignored/);
+  assert.match(squelchReport([{ ms: 0, on: true }, { ms: 12000, on: false }], 200, 200), /none of the periods are near 200 \/ 200 ms/);
+});
+
+// ---------------------------------------------------------------- firmware 0.6.0 words over the simulated fox
+test('keying: persisted mode, refused while keyed', async () => {
+  const link = new DemoLink({ txEnabled: true, callsign: 'W1AW' }); const fox = new Fox(link); fox.onWarning = () => {}; await fox.identify();
+  assert.equal(fox.state.keying, 'tone');
+  assert.equal(await fox.keying('carrier'), 'carrier'); assert.equal(fox.state.keying, 'carrier');
+  await rejects(fox.keying('zap'), STATUS.BLOCKED);
+  await fox.arm(); await fox.keyOn(5);
+  await rejects(fox.keying('tone'), STATUS.REFUSED);          // the firmware refuses a mode change while keyed
+  await fox.keyOff(); assert.equal(await fox.keying('both'), 'both');
+  await fox.info(); assert.equal(fox.state.keying, 'both');
+});
+
+test('keytest: needs arming; the reply names the pattern; the fox is unkeyed after', async () => {
+  const link = new DemoLink({ txEnabled: true, callsign: 'W1AW' }); const fox = new Fox(link); fox.onWarning = () => {}; await fox.identify();
+  await rejects(fox.keytest(3, 100, 100), STATUS.BLOCKED);    // not armed: refused on the page
+  await fox.arm();
+  await rejects(fox.keytest(0, 100, 100), STATUS.BLOCKED);
+  const r = await fox.keytest(3, 100, 100);
+  assert.equal(r, 'sent 3 x (100 on, 100 off) in 600 ms');
+  assert.equal(link.txLog.filter(x => x.kind === 'keytest').length, 1);
+  await new Promise(r => setTimeout(r, 400));
+  assert.ok(!(await fox.txStatus()).keyed, 'unkeyed when the pattern is done');
+});
+
+test('decode on the fox: needs the wire; decoded drains bursts with the fox ticks', async () => {
+  const link = new DemoLink(); link.foxes[0].on = 0.5; link.foxes[0].period = 1; link.foxes[0].phase = 0;   // the keyed demo fox IDs every second
+  const fox = new Fox(link); fox.onWarning = () => {}; await fox.identify();
+  await fox.tune(146.565);
+  await rejects(fox.decode(true), STATUS.REFUSED);              // no `sq on` yet
+  await rejects(fox.decoded(), STATUS.REFUSED);
+  await fox.sq(true); assert.equal(await fox.decode(true), true); assert.equal(fox.state.decode, true);
+  await new Promise(r => setTimeout(r, 1700));
+  const d = await fox.decoded();
+  assert.ok(Number.isFinite(d.now) && d.wpm === 12, JSON.stringify(d));
+  assert.ok(d.bursts.length >= 1 && d.bursts.every(b => b.text === 'W1AW FOX' && Number.isFinite(b.ms)), JSON.stringify(d));
+  const again = await fox.decoded(); assert.equal(again.bursts.length, 0, 'drained');
+  assert.equal(await fox.decode(false), false);
+  await fox.info(); assert.equal(fox.state.decode, false);
+});
+
+test('decoded: a burst longer than the polling interval is still reported, once, when it ends', async () => {
+  const link = new DemoLink(); link.foxes[0].on = 2; link.foxes[0].period = 3; link.foxes[0].phase = 0;
+  const fox = new Fox(link); fox.onWarning = () => {}; await fox.identify();
+  await fox.tune(146.565); await fox.sq(true); await fox.decode(true);
+  const seen = [];
+  for (let i = 0; i < 9; i++) { await new Promise(r => setTimeout(r, 500)); seen.push(...(await fox.decoded()).bursts.map(b => b.ms)); }
+  assert.ok(seen.length >= 1, 'a 2 s burst seen by 500 ms polls');
+  assert.equal(new Set(seen).size, seen.length, 'each burst reported once');
 });

@@ -1,5 +1,41 @@
 # Changelog
 
+## v0.15.1 — audit of the carrier-keyed path, with the tests that found the holes
+
+Firmware **0.6.1**. Twelve new firmware tests drive the SQ-pin decoder
+directly with scripted timings (edges only, coarse samples, dropouts,
+spikes, speed changes, bursts, noise runs) and the `keytest` limits; six
+new node tests cover `keying`/`keytest`/`decode`/`decoded` over the
+simulated fox and the squelch report's outlier handling. What they found:
+
+- **Decoder: time between samples was dropped at every edge**, so a gap
+  seen only at its edges looked like 0 ms and was glued into the mark. The
+  elapsed time now belongs to the level seen at the previous sample; fed
+  only at the edges the decoder is exact.
+- **Decoder: a slower sender read as all dahs.** The ratio rule tracks
+  drift but cannot tell a slow dit from a fast dah; a six-mark window now
+  takes the shorter of two present lengths as the dit.
+- **Decoder: a noise spike inside a letter gap split the gap** and merged
+  two characters; the gap now continues through it. A run of more than
+  eight elements is dropped as a whole, not just its first eight.
+- **Decoder: burst start** is now the key-up of the first character, not
+  the time its first letter was decoded; `decode on` starts fresh.
+- **`keytest` could hold PTT past the key-down limit**: the blocking loop
+  never looked at the board's deadline. A pattern longer than the limit is
+  refused; the deadline aborts a running one.
+- `morse`/`fox` in `keying carrier` no longer need `mic pwm` (no tone goes
+  out); carrier modes no longer blip PTT low for a few µs at key-up; the
+  edge ring holds 128 edges.
+- Page: the fox is polled for decoded text about once a second whether or
+  not Live is running; a new connection forgets the last fox's text; the
+  squelch report ignores periods several times longer than the pulses
+  (the wait before the train, a beacon burst) and says so.
+- Simulated fox: `decoded` reported a burst only if it began *and* ended
+  inside one polling window, so a 12 s burst never reached a 1 s poll.
+- Firmware refusals from `events`/`decoded` are reported as the fox's
+  (`REFUSED`), not the page's (`BLOCKED`).
+
+
 ## v0.15.0 — the demo piece: carrier-keyed Morse decoded on the fox, squelch timing
 
 fox-hunt-web is now framed as what it is good at: the public demonstration

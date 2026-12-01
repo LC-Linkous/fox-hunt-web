@@ -301,7 +301,7 @@ export class Fox {
   /** decoded() -> { now, wpm, bursts: [{ ms, text }] } — bursts changed since the last call, with the fox's ticks. */
   async decoded() {
     const r = await this._cmd('decoded', { timeoutMs: 3000, quiet: true });
-    if (/^error:/.test(r.body.trim())) this._blocked('decoded', r.body.trim().replace(/^error:\s*/, ''));
+    if (/^error:/.test(r.body.trim())) throw new DeviceError(`decoded: ${r.body.trim().replace(/^error:\s*/, '')}`, STATUS.REFUSED, r.body);   // the fox said no (the wire or decoding is off)
     const lines = r.body.trim().split(/\r?\n/).filter(Boolean);
     const head = /^now (\d+) (\d+)/.exec(lines[0] || '');
     if (!head) throw new DeviceError(`decoded: unexpected reply ${JSON.stringify(lines[0] || '')}`, STATUS.REFUSED);
@@ -329,7 +329,7 @@ export class Fox {
    */
   async events() {
     const r = await this._cmd('events', { timeoutMs: 3000, quiet: true });
-    if (/^error:/.test(r.body.trim())) this._blocked('events', r.body.trim().replace(/^error:\s*/, ''));
+    if (/^error:/.test(r.body.trim())) throw new DeviceError(`events: ${r.body.trim().replace(/^error:\s*/, '')}`, STATUS.REFUSED, r.body);   // the fox said no (the wire or decoding is off)
     const lines = r.body.trim().split(/\r?\n/).filter(Boolean);
     const head = /^now (\d+) (carrier|quiet)/.exec(lines[0] || '');
     if (!head) throw new DeviceError(`events: unexpected reply ${JSON.stringify(lines[0] || '')}`, STATUS.REFUSED);
