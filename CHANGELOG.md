@@ -1,5 +1,24 @@
 # Changelog
 
+## v0.15.2 — bench diagnostics script, decoder classifies at the character gap
+
+Firmware **0.6.2**.
+
+- **`tools/foxdiag.py`**: diagnostics on the bench laptop over pyserial,
+  no browser, one or two foxes at once. Ten measurements (`probe`,
+  `latency`, `rssi`, `noise`, `scan`, `sq`, `sqtiming`, `morse`, `beacon`,
+  `drift`) into one session folder: raw console transcripts with
+  timestamps, a CSV of every reading per measurement, `summary.json`,
+  `REPORT.md`. `--sim` runs the identical code against the firmware
+  simulator (two simulated foxes on one clock, a noisy floor, a squelch
+  latency), and a unit test runs that end to end. README has the table.
+- Decoder: elements are classified as dit or dah at the character gap,
+  with the speed estimate as it stands then, instead of the moment each
+  one ends — the first letter from a 20 wpm or 8 wpm sender no longer
+  comes out wrong while the estimate converges from its 12 wpm start.
+  Found by the diagnostics' own `morse` sweep against the simulator.
+
+
 ## v0.15.1 — audit of the carrier-keyed path, with the tests that found the holes
 
 Firmware **0.6.1**. Twelve new firmware tests drive the SQ-pin decoder

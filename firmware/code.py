@@ -43,7 +43,7 @@ except (ImportError, AttributeError):
     NVM = None
 
 FW_NAME = "foxhunt"
-FW_VERSION = "0.6.1"
+FW_VERSION = "0.6.2"
 BOARD_NAME = "xiao-esp32c3"
 
 # ---------------------------------------------------------------- pin map
@@ -594,7 +594,7 @@ MORSE_DECODE = {}
 for _k, _v in MORSE_MAP.items():
     MORSE_DECODE[_v] = _k
 rx = {"last": 0, "on": False, "dit": 100.0, "mark": 0.0, "space": 0.0, "pending": 0.0, "space_before": 0.0,
-      "symbol": "", "overflow": False, "flushed_char": True, "flushed_word": True, "char_at": 0,
+      "symbol": [], "overflow": False, "flushed_char": True, "flushed_word": True, "char_at": 0,
       "marks": [], "bursts": [], "cur": None, "dirty": []}
 RX_MARKS_WINDOW = 6                 # recent mark lengths: with dits and dahs both present the shorter is the dit
 RX_BURST_GAP_MS = 3000
@@ -606,7 +606,7 @@ def rx_reset(fresh=False):
     rx["last"] = 0
     rx["on"] = False
     rx["mark"] = rx["space"] = rx["pending"] = rx["space_before"] = 0.0
-    rx["symbol"] = ""
+    rx["symbol"] = []
     rx["overflow"] = False
     rx["flushed_char"] = rx["flushed_word"] = True
     rx["cur"] = None
@@ -648,9 +648,9 @@ def rx_commit_mark():
         return
     is_dit = mark < rx["dit"] * 2
     if not rx["overflow"]:
-        rx["symbol"] += "." if is_dit else "-"
+        rx["symbol"].append(mark)       # classified at the character gap, with the dit estimate as it stands then
     if len(rx["symbol"]) > 8:             # nothing in Morse is that long: noise until the next character gap
-        rx["symbol"] = ""
+        rx["symbol"] = []
         rx["overflow"] = True
     r = mark / rx["dit"]
     if (0.4 < r < 1.6) or (2 < r < 4.5):
@@ -675,10 +675,11 @@ def rx_spaces(now):
         rx["flushed_char"] = True
         if rx["overflow"]:
             rx["overflow"] = False
-            rx["symbol"] = ""
+            rx["symbol"] = []
         elif rx["symbol"]:
-            ch = MORSE_DECODE.get(rx["symbol"], "?")
-            rx["symbol"] = ""
+            sym = "".join("." if m < rx["dit"] * 2 else "-" for m in rx["symbol"])
+            ch = MORSE_DECODE.get(sym, "?")
+            rx["symbol"] = []
             rx_emit(ch, ended, rx["char_at"])
     if not rx["flushed_word"] and rx["space"] >= rx["dit"] * 6:
         rx["flushed_word"] = True

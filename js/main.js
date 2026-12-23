@@ -32,8 +32,8 @@ import { initSidebar } from './ui/sidebar.js';
 import { download, stamp, canvasPng } from './ui/export.js';
 import { createRecorder } from './ui/recorder.js';
 
-const APP_VERSION = '0.15.1';
-const FW_NEEDED = '0.6.1';
+const APP_VERSION = '0.15.2';
+const FW_NEEDED = '0.6.2';
 const BURST = 10;                 // readings per `rssi N` while the receiver runs (~1 s of data per round trip)
 const $ = id => document.getElementById(id);
 

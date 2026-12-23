@@ -153,7 +153,9 @@ treats a run of more than 8 elements as noise until the next character
 gap, and follows the sender's dit from 30 to 300 ms — by the ratio of each
 mark to the current dit, and, when the last six marks hold two lengths,
 by the shorter one (so a sender that slows by more than 2× is picked up
-rather than read as all dahs). Time between samples belongs to the level
+rather than read as all dahs). Elements are classified as dit or dah at
+the character gap, with the estimate as it stands then, so the first
+letter from a sender far from 12 wpm comes out right. Time between samples belongs to the level
 seen at the previous sample, so the decoder is exact when fed only at the
 edges. Bursts are separated by 3 s of quiet; a burst's start is the key-up
 of its first character. `decode on` starts fresh (bursts, speed). Nothing

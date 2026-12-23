@@ -9,7 +9,7 @@ class Boot(unittest.TestCase):
     def test_boots_in_receive_with_band_unset(self):
         sim = Sim.boot()
         banner = sim.take()
-        self.assertIn('foxhunt 0.6.1 xiao-esp32c3 sa868-unset', sim.one('version'))
+        self.assertIn('foxhunt 0.6.2 xiao-esp32c3 sa868-unset', sim.one('version'))
         self.assertTrue(sim.pin('D3').value, 'PTT must be high (receive) after boot')
         self.assertTrue(sim.pin('D4').value, 'PD high: module awake')
         self.assertTrue(sim.pin('D10').value, 'LED on: module answered')
@@ -496,6 +496,13 @@ class SqDecoder(unittest.TestCase):
         self.feed(self.elements('DE DE DE', dit=150), t0=t + 4000)
         self.assertTrue(self.text().endswith('DE'), self.text())
         self.assertAlmostEqual(self.g['rx']['dit'], 150, delta=15)
+
+    def test_first_character_right_from_a_cold_start(self):
+        # the decoder starts at 12 wpm; a sender at 20 or 8 wpm must not lose its first letter while the estimate converges
+        for dit in (60.0, 150.0):
+            self.g['rx_reset'](fresh=True)
+            self.feed(self.elements('PARIS', dit=dit))
+            self.assertEqual(self.text(), 'PARIS', 'dit %s' % dit)
 
     def test_bursts_are_split_by_quiet_and_drained_once(self):
         t = self.feed(self.elements('ONE'), tail=0)

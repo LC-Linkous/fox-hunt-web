@@ -1,0 +1,84 @@
+"""tools/foxdiag.py against the simulator: the whole run, every file it promises, and numbers that make sense."""
+import csv
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+TOOL = os.path.join(HERE, '..', '..', 'tools', 'foxdiag.py')
+
+
+class FoxdiagSim(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.out = tempfile.mkdtemp(prefix='foxdiag-')
+        cls.proc = subprocess.run([sys.executable, TOOL, '--sim', 'all', '--out', cls.out, '--seconds', '10', '--sq-idle', '4',
+                                   '--sq-cycles', '2', '--drift-seconds', '20', '--drift-every', '2', '--scan-passes', '2',
+                                   '--beacon-cycles', '1', '--beacon-delay', '6', '--squelch', '3', '--pulses', '200/200,60/60',
+                                   '--wpm', '12,20', '--latency-n', '5', '--sim-latency', '30', '--note', 'unit test'],
+                                  capture_output=True, text=True, timeout=600)
+        with open(os.path.join(cls.out, 'summary.json'), encoding='utf-8') as fh:
+            cls.summary = json.load(fh)
+
+    def test_runs_clean(self):
+        self.assertEqual(self.proc.returncode, 0, self.proc.stdout + self.proc.stderr)
+        self.assertNotIn('FAILED', self.proc.stdout)
+        for name in ('REPORT.md', 'summary.json', 'console-rx.log', 'console-tx.log', 'latency.csv', 'rssi.csv', 'noise.csv',
+                     'scan.csv', 'sq.csv', 'sqtiming.csv', 'sqtiming-edges.csv', 'morse.csv', 'beacon.csv', 'beacon-edges.csv', 'drift.csv'):
+            self.assertTrue(os.path.exists(os.path.join(self.out, name)), name)
+        self.assertEqual(set(self.summary['tests']), {'probe', 'latency', 'rssi', 'noise', 'scan', 'sq', 'sqtiming', 'morse', 'beacon', 'drift'})
+        self.assertEqual(self.summary['notes'], 'unit test')
+
+    def test_transcript_is_raw(self):
+        with open(os.path.join(self.out, 'console-rx.log'), encoding='utf-8') as fh:
+            log = fh.read()
+        self.assertIn("> 'rssi 100'", log)
+        self.assertIn("ch> ", log)
+
+    def test_rssi_margin(self):
+        r = self.summary['tests']['rssi']
+        self.assertGreater(r['margin']['low_minus_quiet_median'], 100)
+        self.assertGreater(r['quiet']['n'], 50)
+        with open(os.path.join(self.out, 'rssi.csv'), encoding='utf-8') as fh:
+            rows = list(csv.DictReader(fh))
+        self.assertEqual({r['condition'] for r in rows}, {'quiet', 'carrier_low', 'carrier_high'})
+
+    def test_sqtiming_sees_the_simulated_latency(self):
+        cells = self.summary['tests']['sqtiming']['3']
+        for k in ('200/200', '60/60'):
+            c = cells[k]
+            self.assertEqual(c['missing'], 0, c)
+            self.assertEqual(c['extra_edges'], 0, c)
+            self.assertLess(abs(c['on_err']), 15, c)      # a symmetric 30 ms delay stretches nothing
+            self.assertGreaterEqual(c['max_wpm'], 12, c)
+        self.assertEqual(cells['shortest_clean_pulse_ms'], 60)
+
+    def test_morse_decodes(self):
+        m = self.summary['tests']['morse']['3']['carrier']
+        for wpm in ('12', '20'):
+            self.assertEqual(m[wpm]['got'], 'PARIS PARIS W1AW FOX', m[wpm])
+            self.assertGreaterEqual(m[wpm]['accuracy_pct'], 100)
+
+    def test_beacon_split_by_edges(self):
+        b = self.summary['tests']['beacon']
+        self.assertGreaterEqual(b['from_edges']['bursts_seen'], 1)
+        self.assertGreater(b['rssi_in_burst']['median'], b['rssi_between']['median'] + 100)
+        self.assertEqual([t.strip() for _, t in b['decoded']][:1], ['W1AW FOX'])
+
+    def test_noise_table(self):
+        n = self.summary['tests']['noise']
+        self.assertEqual(sorted(int(k) for k in n), list(range(9)))
+        self.assertTrue(all(n[str(k)]['sq_on_carrier'] for k in range(9)))
+
+    def test_latency_words(self):
+        l = self.summary['tests']['latency']['round_trip_ms']
+        self.assertIn('version', l); self.assertIn('rssi N', l)
+        self.assertLess(l['version']['median'], l['rssi']['median'])
+        self.assertGreater(self.summary['tests']['latency']['rssi_burst_50']['readings_per_s'], 8)
+
+
+if __name__ == '__main__':
+    unittest.main()

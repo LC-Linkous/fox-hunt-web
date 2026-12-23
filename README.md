@@ -307,6 +307,42 @@ Type what the transmitter sends into Setup → *Expected ID* and the
 decoded text shows which characters matched — an accuracy meter for the
 bench, nothing the hunt needs.
 
+## Bench diagnostics without the browser: `tools/foxdiag.py`
+
+The page shows one fox at a time and keeps what you look at. For a
+dataset — the squelch's real attack and release, what RSSI does over ten
+minutes, which squelch level is quiet, how fast carrier-keyed Morse
+survives — run the diagnostics script on the bench laptop. It talks the
+same `ch> ` console over pyserial, can hold **two foxes at once** (the
+receiver on `--rx`, a TX-build fox with a callsign on `--tx`), and writes
+one folder per session: the raw console transcripts with timestamps, a
+CSV per measurement with every reading, `summary.json`, and `REPORT.md`.
+
+```
+pip install pyserial
+python tools/foxdiag.py --rx COM5 probe latency rssi noise scan drift
+python tools/foxdiag.py --rx COM5 --tx COM7 --sq-wire all --note "dummy loads, 1 m apart"
+python tools/foxdiag.py --rx /dev/ttyACM0 --tx /dev/ttyACM1 sqtiming morse --squelch 1,3,5,8 --pulses 200/200,100/100,60/60,40/40
+python tools/foxdiag.py --sim all          # the same run against the firmware simulator, no hardware
+```
+
+| measurement | needs | what it records |
+|---|---|---|
+| `probe` | — | version, `info`, help words, NVM, module version for each fox |
+| `latency` | — | console round trip per command word, `rssi N` read rate, tune and scan time |
+| `rssi` | TX optional | RSSI for `--seconds`: quiet, then carrier at low and high power — sd, lag-1, run lengths (effective resolution), drift, histogram, carrier-over-quiet margin, saturation |
+| `noise` | TX, wire optional | squelch 0–8: RSSI, whether the SQ wire opens on noise, chatters, opens on the carrier |
+| `scan` | TX optional | the segment around `--freq` scanned repeatedly, carrier on in the odd passes: floor profile, hottest channels, carrier rise by offset (selectivity / desense) |
+| `sq` | wire; TX optional | spontaneous edges while idle; host-timed carrier cycles (coarse attack/release, chatter) |
+| `sqtiming` | TX, wire | `keytest` pulse trains × squelch levels × widths: on/off periods against the sent widths, open−close delay, spread, missing pulses, chatter, the max wpm each level allows — the measurement that decides carrier-keyed Morse |
+| `morse` | TX, wire | carrier-keyed `morse` at a sweep of wpm (and squelch levels), decoded on the RX fox: character accuracy per speed |
+| `beacon` | TX | the demo beacon for N cycles: RSSI split into burst/between by the SQ edges, burst length and period, decoded text |
+| `drift` | — | a 10-reading burst every few seconds for `--drift-seconds` (default 10 min): thermal drift of the floor |
+
+Say what the bench looked like in `--note` (distance, antennas or dummy
+loads, which fox is which): it is saved with the data and is the part you
+will not remember in a month. The TX fox must already have a callsign.
+
 ## Layout
 
 ```
@@ -550,7 +586,7 @@ connected to the page, that connection is used.
 **By hand (Thonny):** *Download code.py*, open it in Thonny with the
 interpreter set to *CircuitPython (generic)* on the fox's port, *File →
 Save As… → CircuitPython device* as exactly `code.py`, Ctrl+D. A healthy
-first boot prints `foxhunt 0.6.1 xiao-esp32c3 sa868-unset` then `ch> `.
+first boot prints `foxhunt 0.6.2 xiao-esp32c3 sa868-unset` then `ch> `.
 Disconnect Thonny (it holds the port), then connect here and pick the
 module.
 
