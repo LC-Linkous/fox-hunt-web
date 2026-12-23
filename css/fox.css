@@ -48,7 +48,7 @@ body.replaying .window-head h2::after { content: ' · replay'; color: var(--warn
 /* v0.5: hunt layout */
 body.hunt .sidebar, body.hunt .sidebar-handle, body.hunt .plot-area, body.hunt .console, body.hunt .firmware { display: none !important; }
 body.hunt .app { grid-template-columns: 1fr; }
-.hunt { max-width: 760px; width: 100%; margin: 0 auto; padding: 10px 12px 24px; display: flex; flex-direction: column; gap: 10px; }
+section.hunt { max-width: 760px; width: 100%; margin: 0 auto; padding: 10px 12px 24px; display: flex; flex-direction: column; gap: 10px; }
 .hunt-top { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 .hunt-tile { background: var(--screen); border: 1px solid var(--edge); border-radius: var(--radius); padding: 10px 14px; min-height: 110px; }
 .hunt-tile .lbl { font-size: .8rem; color: var(--ink-3); }
@@ -102,7 +102,7 @@ table.bearings td:nth-child(3) { font-family: var(--mono); font-weight: 700; col
 /* the Setup page: set once, then forgotten */
 body.setup .sidebar, body.setup .sidebar-handle, body.setup .plot-area, body.setup .console { display: none !important; }
 body.setup .app { grid-template-columns: 1fr; }
-.setup { max-width: 1100px; width: 100%; margin: 0 auto; padding: 10px 12px 24px; display: flex; flex-direction: column; gap: 10px; }
+section.setup { max-width: 1100px; width: 100%; margin: 0 auto; padding: 10px 12px 24px; display: flex; flex-direction: column; gap: 10px; }
 .setup-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 12px; align-items: start; }
 .setup-card { background: var(--panel); border: 1px solid var(--edge); border-radius: var(--radius); padding: 12px 14px; }
 .setup-card h2 { font-size: 1rem; margin: 0 0 8px; }
@@ -153,3 +153,23 @@ details.sub { margin: 4px 0; } details.sub summary { cursor: pointer; color: var
 /* decoded-on-the-fox text: characters matching the expected ID */
 .hit { color: var(--ok, #2a9d4f); font-weight: 700; }
 #sqtOut { white-space: pre-wrap; }
+
+/* v0.15.3: errors where the console is not on screen */
+.toast { position: fixed; left: 50%; bottom: 16px; transform: translateX(-50%); z-index: 20; display: flex; align-items: center; gap: 12px; max-width: min(640px, calc(100vw - 24px)); padding: 10px 12px 10px 16px; background: var(--panel); color: var(--ink); border: 1px solid var(--err); border-radius: var(--radius); box-shadow: 0 6px 24px rgb(0 0 0 / .45); }
+.toast span { overflow-wrap: anywhere; }
+body.tx .windows { grid-template-columns: 1fr; max-width: 1100px; margin: 0 auto; }
+body.tx .plot-area { padding-left: 12px; padding-right: 12px; width: 100%; }
+/* fingers: every control at least 40px tall */
+@media (pointer: coarse) {
+  .btn, .btn.small, .pills .btn, input[type=number], input[type=text], select { min-height: 40px; }
+  .sidebar h2 button { min-height: 48px; }
+  input[type=checkbox], input[type=radio] { width: 20px; height: 20px; }
+  .row.check input[type=checkbox] { width: 20px; height: 20px; margin-top: 0; }
+}
+/* the phone top bar: name and connect on one line, tabs across the full width, status on one line */
+@media (max-width: 520px) {
+  .topbar { gap: 8px; padding: 8px 12px; } .topbar h1 { flex: 1; margin: 0; } .topbar .spacer { display: none; }
+  .mode-tabs { flex: 1 0 100%; flex-wrap: nowrap; } .mode-tabs .btn { flex: 1; padding-left: 4px; padding-right: 4px; }
+  .topbar .status { flex: 1 1 100%; min-width: 0; } #statusText { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .hunt-top { grid-template-columns: 1fr 1fr; } .hunt-tile { padding: 8px 10px; }
+}

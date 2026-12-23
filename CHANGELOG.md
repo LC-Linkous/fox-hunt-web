@@ -1,5 +1,42 @@
 # Changelog
 
+## v0.15.3 — quality of life
+
+Page and tools only: firmware stays **0.6.2**, nothing to reflash.
+
+Fixed:
+
+- **Attenuation was missing from the CSV exports.** The page said it went
+  in its own column; it was only in the session JSON. Readings and scans
+  CSV now end with `atten_db` (0 when none).
+- Errors on Hunt and Setup went only to the console, which those tabs
+  hide. They now also show as a message at the bottom of the screen
+  whenever the console is not in view.
+- "Install from this page" did nothing on Hunt and Transmit; it now opens
+  Setup at the installer.
+- Bench and Transmit scrolled sideways on a phone. The top bar shrank and
+  moved when switching to Hunt or Setup.
+- The live number sat on top of the trace and the max line; it has its own
+  band now. The heading number and a hint overlapped on the bearing plot.
+- The hunt guide called whatever RSSI it saw first "the floor", even in
+  the middle of a burst.
+- Leftover wording: the second-fox card, the "Module dropdown".
+
+New:
+
+- A fox unplugged mid-session **reconnects by itself** when it is plugged
+  back in, and the receiver resumes. It is never re-armed. Tested against
+  a stand-in serial port, not yet on a real cable.
+- Keys: 1–4, Space, S, R, P, /, Esc (About → Keys). None of them transmits.
+- Leaving the page with an unsaved recording asks first. The screen stays
+  awake while receiving, seeking or recording. A reload returns to the tab
+  it left.
+- Touch controls are at least 40 px tall; hint text has more contrast.
+- `foxdiag.py` 0.1.1: `--list` shows the ports and marks the foxes; Ctrl-C
+  unkeys, closes and keeps what is finished; a cable pulled mid-run fails
+  that measurement instead of the whole run; clear messages for a busy
+  port and a missing pyserial.
+
 ## v0.15.2 — bench diagnostics script, decoder classifies at the character gap
 
 Firmware **0.6.2**.

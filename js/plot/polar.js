@@ -22,7 +22,6 @@ export function renderPolar(ctx, W, H, captures, { heading = NaN, range = [0, 25
   ctx.fillStyle = cssVar('--ink-3'); ctx.textAlign = 'left'; ctx.fillText(String(hi), cx + 4, cy - R + 8); ctx.fillText(String(lo), cx + 4, cy - 8);
   const rr = v => R * clamp((v - lo) / (hi - lo), 0, 1);
   const pt = (deg, v) => { const a = (deg - 90) * Math.PI / 180, r = rr(v); return [cx + r * Math.cos(a), cy + r * Math.sin(a)]; };
-  if (!captures.length && !live) { ctx.fillStyle = cssVar('--ink-3'); ctx.textAlign = 'center'; ctx.fillText('Hold Capture and turn the antenna through a full circle.', cx, cy + R + 2); }
   captures.forEach((c, k) => {
     const b = c.cap.binned(), n = b.length, col = c.active ? cssVar('--trace') : cssVar('--minhold');
     ctx.strokeStyle = col; ctx.lineWidth = c.active ? 2.5 : 1.5; ctx.setLineDash(c.active ? [] : DASHES[k % DASHES.length]); ctx.beginPath(); let pen = false;
@@ -35,6 +34,6 @@ export function renderPolar(ctx, W, H, captures, { heading = NaN, range = [0, 25
   if (live) { const [x, y] = pt(live.h, live.r); ctx.fillStyle = cssVar('--trace'); ctx.beginPath(); ctx.arc(x, y, 4, 0, Math.PI * 2); ctx.fill(); }
   if (Number.isFinite(heading)) {
     const a = (heading - 90) * Math.PI / 180; ctx.strokeStyle = cssVar('--ink'); ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(cx, cy); ctx.lineTo(cx + (R + 6) * Math.cos(a), cy + (R + 6) * Math.sin(a)); ctx.stroke(); ctx.lineWidth = 1;
-    ctx.fillStyle = cssVar('--ink'); ctx.textAlign = 'center'; ctx.font = 'bold 14px ' + cssVar('--mono'); ctx.fillText(`${Math.round(heading)}°`, cx, cy + R + 16);
+    ctx.fillStyle = cssVar('--ink'); ctx.textAlign = 'left'; ctx.font = 'bold 16px ' + cssVar('--mono'); ctx.fillText(`${Math.round(heading)}°`, 12, 18);
   }
 }

@@ -11,6 +11,7 @@ a { color: var(--accent); }
 .topbar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; padding: 10px 16px; border-bottom: 1px solid var(--edge); background: var(--panel); }
 .topbar h1 { font-size: 1.1rem; margin: 0 10px 0 0; font-weight: 700; letter-spacing: -.01em; }
 .topbar .spacer { flex: 1; }
+.topbar nav { margin-left: auto; }
 .topbar nav a { margin-left: 14px; font-size: .9rem; color: var(--ink-2); }
 .notice { margin: 0; padding: 8px 16px; background: var(--panel); border-bottom: 1px solid var(--edge); color: var(--ink-2); font-size: .9rem; }
 
@@ -46,7 +47,7 @@ canvas#plot { width: 100%; height: clamp(320px, 52vh, 620px); display: block; to
 
 /* ---- console drawer ---- */
 .console { border-top: 1px solid var(--edge); background: var(--panel); display: flex; flex-direction: column; }
-.console .bar { display: flex; align-items: center; gap: 8px; padding: 6px 16px; }
+.console .bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 6px 16px; }
 .console .bar h2 { font-size: .9rem; margin: 0; font-weight: 700; flex: 1; }
 .console .handle { height: 8px; cursor: ns-resize; background: linear-gradient(var(--edge), var(--edge)) center / 48px 2px no-repeat; }
 .console .handle:hover { background-color: color-mix(in srgb, var(--ink) 5%, transparent); }

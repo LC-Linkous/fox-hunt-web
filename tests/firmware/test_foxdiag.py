@@ -80,5 +80,45 @@ class FoxdiagSim(unittest.TestCase):
         self.assertGreater(self.summary['tests']['latency']['rssi_burst_50']['readings_per_s'], 8)
 
 
+class FoxdiagStops(unittest.TestCase):
+    def setUp(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location('foxdiag', TOOL)
+        self.fd = importlib.util.module_from_spec(spec); spec.loader.exec_module(self.fd)
+        self.out = tempfile.mkdtemp(prefix='foxdiag-')
+
+    def summary(self):
+        with open(os.path.join(self.out, 'summary.json'), encoding='utf-8') as fh:
+            return json.load(fh)
+
+    def test_ctrl_c_keeps_what_is_finished_and_unkeys(self):
+        seen = {}
+
+        def interrupted(S):
+            S.prepare_tx(); S.tx.tx_on(30); seen['sim'] = S.sims['tx']
+            raise KeyboardInterrupt
+        self.fd.RUN['rssi'] = interrupted
+        self.assertEqual(self.fd.main(['--sim', 'probe', 'rssi', 'drift', '--out', self.out]), 0)
+        s = self.summary()
+        self.assertTrue(s['stopped_early'])
+        self.assertIn('probe', s['tests']); self.assertNotIn('drift', s['tests'])
+        self.assertTrue(seen['sim'].pin('D3').value, 'PTT released')
+
+    def test_a_lost_port_fails_the_test_not_the_run(self):
+        def lost(S):
+            def gone():
+                raise OSError('device disconnected')
+            read = S.rx.con.link.read
+            S.rx.con.link.read = gone
+            try:
+                S.rx.rssi()
+            finally:
+                S.rx.con.link.read = read
+        self.fd.RUN['rssi'] = lost
+        self.assertEqual(self.fd.main(['--sim', 'rssi', 'probe', '--out', self.out]), 0)
+        s = self.summary()
+        self.assertIn('port lost', s['tests']['rssi']['error']); self.assertIn('version', s['tests']['probe']['rx'])
+
+
 if __name__ == '__main__':
     unittest.main()

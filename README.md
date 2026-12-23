@@ -153,7 +153,7 @@ keeps running while you show the bench.
   The RSSI byte is logged as read; the attenuation goes in its own column
   and a change marks the plot and resets max hold. Default: none.
 - **Recording and sessions** — timestamped readings and scans, saved as CSV
-  (`timestamp_iso,t_ms,frequency_mhz,rssi,lat,lon,accuracy_m`) or as one
+  (`timestamp_iso,t_ms,frequency_mhz,rssi,lat,lon,accuracy_m,atten_db`) or as one
   session JSON with the settings and the fox's identity. **Load session**
   replays it into the windows with a scrub bar at 1–30×; the fox is left
   alone, a REPLAY badge shows, and *Live* returns to it.
@@ -307,6 +307,13 @@ Type what the transmitter sends into Setup → *Expected ID* and the
 decoded text shows which characters matched — an accuracy meter for the
 bench, nothing the hunt needs.
 
+## Keys
+
+`1`–`4` switch tabs, `Space` starts and stops the receiver, `S` seeks, `R`
+records, `P` pins the tuned channel, `/` goes to the console, `Esc`
+dismisses a message. Ignored while typing in a field; none of them
+transmits.
+
 ## Bench diagnostics without the browser: `tools/foxdiag.py`
 
 The page shows one fox at a time and keeps what you look at. For a
@@ -320,6 +327,7 @@ CSV per measurement with every reading, `summary.json`, and `REPORT.md`.
 
 ```
 pip install pyserial
+python tools/foxdiag.py --list             # the ports, foxes marked
 python tools/foxdiag.py --rx COM5 probe latency rssi noise scan drift
 python tools/foxdiag.py --rx COM5 --tx COM7 --sq-wire all --note "dummy loads, 1 m apart"
 python tools/foxdiag.py --rx /dev/ttyACM0 --tx /dev/ttyACM1 sqtiming morse --squelch 1,3,5,8 --pulses 200/200,100/100,60/60,40/40

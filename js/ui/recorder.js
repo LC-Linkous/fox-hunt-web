@@ -18,19 +18,19 @@ export function createRecorder() {
   rec.addReading = (r, geo) => { if (!rec.on) return; rec.readings.push({ t: r.t, f: r.f, rssi: r.rssi, ...(geo || {}) }); rec.onChange?.(); };
   rec.addBurst = (b, geo) => { if (!rec.on) return; for (let i = 0; i < b.n; i++) rec.readings.push({ t: b.t0 + b.ms[i], f: b.f, rssi: b.rssi[i], ...(geo || {}) }); rec.onChange?.(); };
   rec.addScan = (s, geo) => { if (!rec.on) return; rec.scans.push({ t: s.t, start: s.start, stop: s.stop, stepKHz: s.stepKHz, f: Array.from(s.f), rssi: Array.from(s.rssi), ...(geo || {}) }); rec.onChange?.(); };
-  const geoCols = r => `,${r.lat ?? ''},${r.lon ?? ''},${r.acc ?? ''}`;
+  const geoCols = r => `,${r.lat ?? ''},${r.lon ?? ''},${r.acc ?? ''},${r.atten_db ?? 0}`;
 
   rec.count = () => rec.readings.length + rec.scans.reduce((a, s) => a + s.f.length, 0);
 
   /** Readings, long format: one row per reading. */
   rec.readingsCsv = () => {
-    const rows = ['timestamp_iso,t_ms,frequency_mhz,rssi,lat,lon,accuracy_m'];
+    const rows = ['timestamp_iso,t_ms,frequency_mhz,rssi,lat,lon,accuracy_m,atten_db'];
     for (const r of rec.readings) rows.push(`${iso(r.t)},${r.t},${r.f == null ? '' : r.f.toFixed(4)},${r.rssi}${geoCols(r)}`);
     return new Blob([rows.join('\n') + '\n'], { type: 'text/csv' });
   };
   /** Scans, long format: one row per channel, with a scan index. */
   rec.scansCsv = () => {
-    const rows = ['timestamp_iso,scan_index,scan_t_ms,frequency_mhz,rssi,lat,lon,accuracy_m'];
+    const rows = ['timestamp_iso,scan_index,scan_t_ms,frequency_mhz,rssi,lat,lon,accuracy_m,atten_db'];
     rec.scans.forEach((s, k) => { const ts = iso(s.t); for (let i = 0; i < s.f.length; i++) rows.push(`${ts},${k},${s.t},${s.f[i].toFixed(4)},${s.rssi[i]}${geoCols(s)}`); });
     return new Blob([rows.join('\n') + '\n'], { type: 'text/csv' });
   };

@@ -8,10 +8,11 @@ import { cssVar } from './common.js';
  * opts: { windowS, range: [lo, hi], maxHold: number|null, freq, events: [{t, label}] }.
  * Returns { pad, pw, ph, sx, sy } for hit-testing, or null if nothing was drawn.
  */
-export function renderRssi(ctx, W, H, samples, { windowS = 60, range = [0, 255], maxHold = null, freq = null, events = [], lut = null, attenDb = 0 } = {}) {
+export function renderRssi(ctx, W, H, samples, { windowS = 60, range = [0, 255], maxHold = null, freq = null, events = [], lut = null, attenDb = 0, readout = true } = {}) {
   // a heat strip of the same samples sits between the plot and the time axis when a palette is given
   const strip = lut ? 14 : 0;
-  const pad = { l: 52, r: 18, t: 16, b: 34 + strip }, pw = W - pad.l - pad.r, ph = H - pad.t - pad.b;
+  const pad = { l: 52, r: 18, t: readout ? 36 : 16,   // the readout has its own band above the plot, so it never sits on the trace
+    b: 34 + strip }, pw = W - pad.l - pad.r, ph = H - pad.t - pad.b;
   ctx.font = '12px ' + cssVar('--font'); ctx.lineWidth = 1;
   ctx.strokeStyle = cssVar('--axis'); ctx.beginPath(); ctx.rect(pad.l, pad.t, pw, ph); ctx.stroke();
   const [y0, y1] = range;
@@ -45,10 +46,10 @@ export function renderRssi(ctx, W, H, samples, { windowS = 60, range = [0, 255],
   ctx.strokeStyle = cssVar('--trace'); ctx.lineWidth = 2; ctx.beginPath(); let pen = false;
   for (const s of samples) { if (s.t < tMin) continue; if (s.rssi < 0) { pen = false; continue; } const x = sx(s.t), y = sy(s.rssi); pen ? ctx.lineTo(x, y) : ctx.moveTo(x, y); pen = true; }
   ctx.stroke(); ctx.lineWidth = 1;
-  // readout
+  if (!readout) return { pad, pw, ph, sx, sy };
   const last = samples[samples.length - 1];
   ctx.font = 'bold 22px ' + cssVar('--mono'); ctx.fillStyle = last.rssi >= 0 ? cssVar('--trace') : cssVar('--err'); ctx.textAlign = 'right'; ctx.textBaseline = 'top';
-  ctx.fillText(last.rssi >= 0 ? String(last.rssi) : 'no reply', pad.l + pw - 8, pad.t + 6);
-  if (freq != null) { ctx.font = '12px ' + cssVar('--font'); ctx.fillStyle = cssVar('--ink-2'); ctx.fillText(`${freq.toFixed(4)} MHz${attenDb ? ` · ${attenDb} dB attenuator in line` : ''}`, pad.l + pw - 8, pad.t + 32); }
+  ctx.fillText(last.rssi >= 0 ? String(last.rssi) : 'no reply', pad.l + pw, 8); const numW = ctx.measureText(last.rssi >= 0 ? String(last.rssi) : 'no reply').width;
+  if (freq != null) { ctx.font = '12px ' + cssVar('--font'); ctx.fillStyle = cssVar('--ink-2'); ctx.fillText(`${freq.toFixed(4)} MHz${attenDb ? ` · ${attenDb} dB attenuator in line` : ''}`, pad.l + pw - numW - 12, 15); }
   return { pad, pw, ph, sx, sy };
 }

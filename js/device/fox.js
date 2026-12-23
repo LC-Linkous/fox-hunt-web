@@ -120,7 +120,7 @@ export class Fox {
     this._label();
     if (!buildAtLeast(id.build, FIRMWARE_FLOOR)) this._warn(`firmware ${id.firmware} is older than ${FIRMWARE_FLOOR.join('.')}, the oldest this page is written for`);
     if (this.state.moduleConnected === false) this._warn('the firmware is up but the SA868 did not answer its handshake; check the module power (PD) and the UART');
-    if (!this.bandSet) this._warn('this fox has no module band recorded yet; pick VHF, UHF or dual-band from the Module dropdown (sent once, kept in the board\'s NVM)');
+    if (!this.bandSet) this._warn('this fox has no module band recorded yet; pick VHF, UHF or dual-band under Setup → This fox (sent once, kept in the board\'s NVM)');
     return this.ident;
   }
   _label() {

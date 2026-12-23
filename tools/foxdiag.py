@@ -11,6 +11,7 @@ not a verdict: every raw reading is kept next to the statistics.
     foxdiag.py --rx /dev/ttyACM0 probe latency rssi noise scan
     foxdiag.py --rx /dev/ttyACM0 --tx /dev/ttyACM1 all
     foxdiag.py --rx COM5 --tx COM7 sqtiming morse --squelch 1,3,5 --freq 146.565
+    foxdiag.py --list                          # which ports are foxes
     foxdiag.py --sim all                       # the same against the firmware simulator
 
 Measurements (receiver only unless noted):
@@ -40,7 +41,7 @@ import statistics
 import sys
 import time
 
-VERSION = '0.1.0'
+VERSION = '0.1.1'
 PROMPT = b'ch> '
 TESTS = ['probe', 'latency', 'rssi', 'noise', 'scan', 'sq', 'sqtiming', 'morse', 'beacon', 'drift']
 NEEDS_TX = {'sqtiming', 'morse', 'beacon'}
@@ -72,8 +73,11 @@ class SimClock:
 
 class SerialLink:
     def __init__(self, port, baud=115200):
-        import serial                       # pyserial
-        self.ser = serial.Serial(port, baud, timeout=0, write_timeout=2)
+        serial = need_pyserial()
+        try:
+            self.ser = serial.Serial(port, baud, timeout=0, write_timeout=2)
+        except serial.SerialException as e:
+            sys.exit('cannot open %s: %s\nIs the page, Thonny or another foxdiag holding it? `foxdiag.py --list` shows the ports.' % (port, e))
         try:
             self.ser.dtr = True             # some boards need DTR to talk
         except Exception:
@@ -109,6 +113,30 @@ class ConsoleError(Exception):
     pass
 
 
+def need_pyserial():
+    try:
+        import serial
+        import serial.tools.list_ports  # noqa: F401
+        return serial
+    except ImportError:
+        sys.exit('pyserial is not installed: pip install pyserial')
+
+
+def list_ports():
+    """Every serial port, the ones that look like a fox (Espressif USB-Serial/JTAG) marked."""
+    ports = sorted(need_pyserial().tools.list_ports.comports(), key=lambda p: p.device)
+    if not ports:
+        print('no serial ports found')
+    for p in ports:
+        fox = p.vid == 0x303a and p.pid == 0x1001
+        print('%-22s %s%s' % (p.device, p.description, '   <- ESP32-C3, probably a fox (serial %s)' % p.serial_number if fox else ''))
+    return 0
+
+
+# seconds each measurement takes with the default options, from a full simulator run; scaled by nothing, so a guide only
+TYPICAL_S = {'probe': 1, 'latency': 8, 'rssi': 126, 'noise': 81, 'scan': 18, 'sq': 80, 'sqtiming': 63, 'morse': 470, 'beacon': 104, 'drift': 605}
+
+
 class Console:
     """Line protocol over a link: one command at a time, reply up to the prompt, everything transcribed."""
     def __init__(self, link, name, clock, logdir):
@@ -123,7 +151,10 @@ class Console:
         self.log.write('%10.1f %s %r\n' % (t, direction, data))
 
     def _pump(self):
-        d = self.link.read()
+        try:
+            d = self.link.read()
+        except OSError as e:                # pyserial's SerialException is an OSError: the cable came out
+            raise ConsoleError('%s: port lost (%s)' % (self.name, e))
         if d:
             self.buf += d
             self._log('<', d)
@@ -152,7 +183,10 @@ class Console:
         self.buf = b''
         self._pump(); self.buf = b''
         t0 = self.clock.now()
-        self.link.write((line + '\r\n').encode('utf-8')); self._log('>', line)
+        try:
+            self.link.write((line + '\r\n').encode('utf-8')); self._log('>', line)
+        except OSError as e:
+            raise ConsoleError('%s: port lost (%s)' % (self.name, e))
         end = t0 + timeout
         while PROMPT not in self.buf:
             if self.clock.now() > end:
@@ -876,6 +910,7 @@ RUN = {'probe': t_probe, 'latency': t_latency, 'rssi': t_rssi, 'noise': t_noise,
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('tests', nargs='*', default=['probe'], help='measurements to run, in order; `all` for every one the foxes allow')
+    p.add_argument('--list', action='store_true', help='list the serial ports, marking the ones that look like a fox, and exit')
     p.add_argument('--rx', help='serial port of the receiving fox (COM5, /dev/ttyACM0)')
     p.add_argument('--tx', help='serial port of the transmitting fox (TX build, callsign set)')
     p.add_argument('--sim', action='store_true', help='run against the firmware simulator (tests/firmware/sim.py) instead of ports')
@@ -904,6 +939,8 @@ def main(argv=None):
     p.add_argument('--drift-seconds', type=int, default=600)
     p.add_argument('--drift-every', type=float, default=5.0)
     a = p.parse_args(argv)
+    if a.list:
+        return list_ports()
     a.squelch_levels = [int(x) for x in a.squelch.split(',')]
     a.wpm_list = [int(x) for x in a.wpm.split(',')]
     tests = TESTS[:] if 'all' in a.tests else a.tests
@@ -913,12 +950,15 @@ def main(argv=None):
 
     S = Session(a)
     S.say('foxdiag %s → %s' % (VERSION, S.dir))
+    stopped = False
     try:
         S.connect()
-        for t in tests:
+        if not a.sim:
+            S.say('about %.0f min with the default options; Ctrl-C stops early and keeps what is finished' % max(1, sum(TYPICAL_S[t] for t in tests) / 60))
+        for i, t in enumerate(tests, 1):
             if t in NEEDS_TX and not S.tx:
                 S.say('%s: skipped (needs a TX fox on --tx)' % t); S.done(t, {'skipped': 'no TX fox'}, ['skipped: no TX fox']); continue
-            S.say('== %s' % t)
+            S.say('== %s (%d of %d)' % (t, i, len(tests)))
             t0 = S.clock.now()
             try:
                 RUN[t](S)
@@ -929,9 +969,14 @@ def main(argv=None):
                         try: f.con.open(timeout=5)
                         except ConsoleError: pass
             S.summary.setdefault('elapsed_s', {})[t] = round(S.clock.now() - t0, 1)
+    except KeyboardInterrupt:
+        stopped = True
+        S.summary['stopped_early'] = True
+        S.report += ['**stopped early** with Ctrl-C: the measurements above are complete, the rest were not taken', '']
+        S.say('\nstopping: unkeying the transmitter and closing the ports')
     finally:
         S.close()
-    S.say('done: %s/REPORT.md' % S.dir)
+    S.say(('stopped early: ' if stopped else 'done: ') + ' %s/REPORT.md' % S.dir)
     return 0
 
 

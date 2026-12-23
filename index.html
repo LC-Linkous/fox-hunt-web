@@ -26,7 +26,7 @@
   <div class="views mode-tabs" role="group" aria-label="Layout">
     <button class="btn small" id="modeBench"  aria-pressed="true" title="Every section and window">Bench</button>
     <button class="btn small" id="modeHunt"  aria-pressed="false" title="One column: readout, countdown, board. For a phone and a yagi.">Hunt</button>
-    <button class="btn small" id="modeTx" aria-pressed="false" title="Keying, Morse, the beacon, a second fox as beacon, SSTV pictures. Needs the transmit build and a license.">Transmit</button>
+    <button class="btn small" id="modeTx" aria-pressed="false" title="Keying, Morse, the beacon, SSTV pictures. Needs the transmit build and a license.">Transmit</button>
     <button class="btn small" id="modeSetup" aria-pressed="false" title="Set once: the event's channels, this fox, this page, the firmware.">Setup</button>
   </div>
   <span class="status" id="status"><span class="dot"></span><span id="statusText">Not connected</span></span>
@@ -182,7 +182,7 @@
         </dl>
         <span class="label group">Save</span>
         <div class="tools">
-          <button class="btn small" id="recReadingsBtn" disabled title="timestamp_iso,t_ms,frequency_mhz,rssi,lat,lon,accuracy_m">Readings CSV</button>
+          <button class="btn small" id="recReadingsBtn" disabled title="timestamp_iso,t_ms,frequency_mhz,rssi,lat,lon,accuracy_m,atten_db">Readings CSV</button>
           <button class="btn small" id="recScansBtn" disabled title="one row per channel per scan">Scans CSV</button>
           <button class="btn small" id="recJsonBtn" disabled title="Everything, plus the settings and the fox's identity, as one JSON">Save session</button>
           <button class="btn small" id="recClearBtn" disabled>Clear</button>
@@ -494,8 +494,10 @@
   </main>
 </div>
 
+<div class="toast" id="toast" role="alert" hidden><span></span><button class="btn small" type="button">Dismiss</button></div>
+
 <footer>
-  fox-hunt-web <span id="appVersion"></span> · Last updated <time id="updated" datetime="2026-10-20">2026-10-20</time> · Works in Chrome and Edge via Web Serial; audio decoding works in any browser. Page <a href="https://github.com/LC-Linkous/fox-hunt-web/blob/main/LICENSE">GPL-2.0</a>, firmware GPL-3.0.
+  fox-hunt-web <span id="appVersion"></span> · Last updated <time id="updated" datetime="2026-12-23">2026-12-23</time> · Works in Chrome and Edge via Web Serial; audio decoding works in any browser. Page <a href="https://github.com/LC-Linkous/fox-hunt-web/blob/main/LICENSE">GPL-2.0</a>, firmware GPL-3.0.
   Maintained by <a href="https://github.com/LC-Linkous">LC Linkous</a>. For the <a href="https://github.com/HamRadioVillage/dc34fox">Ham Radio Village DC34 fox</a>; not affiliated with NiceRF or Seeed. No license is needed to listen; one is needed to transmit, and the firmware ships with transmit disabled.
   <span class="fw"><b>Firmware:</b> <a href="#firmwareSection">install from this page</a>, or download <a id="fwLink" href="firmware/code.py" download="code.py">code.py</a> (firmware <span id="fwNeed">0.6.0</span>). Also on the <a href="https://github.com/LC-Linkous/fox-hunt-web/releases/latest">latest release</a>. Runs locally too: serve the folder and open it (<a href="about.html#local">how</a>).</span>
 </footer>

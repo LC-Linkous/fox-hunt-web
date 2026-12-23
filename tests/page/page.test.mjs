@@ -239,6 +239,99 @@ ptest('about page and the firmware section load without errors', async () => {
   assert.deepEqual(errors, []); await ctx.close();
 });
 
+ptest('every tab: the top bar keeps the full width, and a phone never scrolls sideways', async () => {
+  for (const viewport of [{ width: 1366, height: 768 }, { width: 390, height: 844 }, { width: 360, height: 740 }]) {
+    const d = await demoPage({ viewport });
+    for (const m of ['modeBench', 'modeHunt', 'modeTx', 'modeSetup']) {
+      await d.page.click('#' + m);
+      const [bar, over] = await d.page.evaluate(() => [document.querySelector('.topbar').getBoundingClientRect().width / document.documentElement.clientWidth, document.documentElement.scrollWidth - document.documentElement.clientWidth]);
+      assert.equal(bar, 1, `${m} at ${viewport.width}: top bar width`); assert.ok(over <= 0, `${m} at ${viewport.width}: ${over}px overflow`);
+    }
+    await d.close();
+  }
+});
+
+ptest('touch: buttons and fields are at least 40 px tall on every tab', async () => {
+  const d = await demoPage({ device: pw.devices['Pixel 7'] });
+  for (const m of ['modeBench', 'modeHunt', 'modeTx', 'modeSetup']) {
+    await d.page.tap('#' + m);
+    const small = await d.page.evaluate(() => [...document.querySelectorAll('.app .btn, .app select, .app input[type=number], .app input[type=text], .topbar .btn')].filter(e => e.offsetParent && e.getBoundingClientRect().height < 39.5).map(e => e.id || e.textContent));
+    assert.deepEqual(small, [], m);
+  }
+  await d.close();
+});
+
+ptest('errors reach the user where the console is hidden; installer links work from Hunt', async () => {
+  const d = await demoPage(); await d.open('hunt');
+  await d.page.evaluate(() => { document.getElementById('freq').value = '100'; document.getElementById('tuneBtn').click(); });
+  await d.page.waitForFunction(() => /outside/.test(document.getElementById('toast').innerText));
+  await d.page.keyboard.press('Escape'); assert.ok(await d.page.locator('#toast').isHidden());
+  await d.page.click('footer a[href="#firmwareSection"]');
+  assert.ok(await d.page.locator('#fwInstallBtn').isVisible(), 'the link opened Setup with the installer on it');
+  await d.close();
+});
+
+ptest('keyboard: 1-4 tabs, Space runs the receiver, R records; typing in a field is left alone; nothing transmits', async () => {
+  const d = await demoPage(); await d.page.evaluate(() => document.activeElement.blur());
+  await d.page.keyboard.press('2'); assert.ok(await d.page.locator('#huntPanel').isVisible());
+  await d.page.keyboard.press(' '); await d.page.waitForFunction(() => document.getElementById('hLiveBtn').textContent === 'Stop receiver');
+  await d.page.keyboard.press('r'); assert.ok(await d.page.locator('#recBadge').isVisible());
+  await d.page.keyboard.press(' '); assert.equal(await d.text('hLiveBtn'), 'Start receiver');
+  await d.page.keyboard.press('/'); assert.equal(await d.page.evaluate(() => document.activeElement.id), 'sendInput');
+  await d.page.keyboard.type('r2'); assert.equal(await d.page.inputValue('#sendInput'), 'r2'); assert.ok(await d.page.locator('#huntPanel').isHidden());
+  assert.ok(await d.page.locator('#txBadge').isHidden());
+  await d.close();
+});
+
+ptest('a reload comes back to the tab it left; an unsaved recording asks before leaving', async () => {
+  const d = await demoPage(); await d.open('setup'); await d.page.reload(); await d.page.waitForSelector('#demoBtn');
+  assert.ok(await d.page.locator('#setupPanel').isVisible());
+  await d.page.click('#demoBtn'); await d.page.waitForFunction(() => document.getElementById('statusText').textContent.includes('Simulated'));
+  await d.open('session'); await d.page.click('#recBtn'); await d.open('receiver'); await d.page.click('#oneBtn');
+  await d.page.waitForFunction(() => document.getElementById('recReadings').textContent === '1');
+  const asks = () => d.page.evaluate(() => { const e = new Event('beforeunload', { cancelable: true }); window.dispatchEvent(e); return e.defaultPrevented; });
+  assert.equal(await asks(), true);
+  await d.open('session'); await d.page.click('#recBtn');
+  await Promise.all([d.page.waitForEvent('download'), d.page.click('#recJsonBtn')]);
+  assert.equal(await asks(), false, 'saved: free to go');
+  await d.close();
+});
+
+ptest('unplugged and plugged back in: the same port reconnects without the chooser, receiver resumed, not armed', async () => {
+  const ctx = await browser.newContext(); const page = await ctx.newPage(); const errors = []; page.on('pageerror', e => errors.push(e.message));
+  // a Web Serial stand-in whose port is answered by the page's own simulated fox
+  await page.addInitScript(() => {
+    const serial = new EventTarget(); let chooser = 0;
+    class Port extends EventTarget {
+      getInfo() { return { usbVendorId: 0x303a, usbProductId: 0x1001 }; }
+      async open() {
+        const { DemoLink } = await import('/js/device/demo-link.js'); const sim = new DemoLink({ txEnabled: true, callsign: 'W1AW' });
+        this.readable = new ReadableStream({ start: c => { this.ctl = c; } });
+        sim._feed = b => { try { this.ctl.enqueue(b); } catch {} };
+        this.writable = new WritableStream({ write: b => { sim._write(new TextDecoder().decode(b)); } });
+      }
+      async close() {}
+      yank() { this.ctl.error(new Error('The device has been lost.')); }
+    }
+    const port = new Port(); window.__port = port; window.__chooser = () => chooser;
+    // events from a port bubble to navigator.serial with the port as target
+    port.dispatchToSerial = () => { const e = new Event('connect'); Object.defineProperty(e, 'target', { value: port }); serial.dispatchEvent(e); };
+    serial.requestPort = async () => { chooser++; return port; }; serial.getPorts = async () => [port];
+    Object.defineProperty(navigator, 'serial', { value: serial, configurable: true });
+  });
+  await page.goto(base + 'index.html'); await page.click('#connectBtn');
+  await page.waitForFunction(() => /^Connected/.test(document.getElementById('statusText').textContent), null, { timeout: 10000 });
+  await page.click('#liveBtn'); await page.waitForFunction(() => /^\d+$/.test(document.getElementById('rssiNow').textContent));
+  await page.evaluate(() => window.__port.yank());
+  await page.waitForFunction(() => /plug it back in/.test(document.getElementById('statusText').textContent));
+  await page.evaluate(() => window.__port.dispatchToSerial());
+  await page.waitForFunction(() => /^Connected/.test(document.getElementById('statusText').textContent), null, { timeout: 10000 });
+  await page.waitForFunction(() => document.getElementById('liveBtn').textContent === 'Stop receiver');
+  assert.equal(await page.evaluate(() => window.__chooser()), 1, 'the chooser opened once, for the first connect');
+  assert.equal(await page.evaluate(() => document.getElementById('txArm').checked), false);
+  assert.deepEqual(errors, []); await ctx.close();
+});
+
 // ---- the audio path, with Chromium's fake microphone playing our own encoders' output
 import os from 'node:os';
 import { buildFoxAudioWav } from './make-fixture.mjs';

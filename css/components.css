@@ -43,7 +43,7 @@ select { font-family: var(--font); }
 .views { display: flex; flex-wrap: wrap; gap: 6px; }
 
 .status { display: inline-flex; align-items: center; gap: 8px; color: var(--ink-2); font-size: .9rem; }
-.status .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--ink-3); }
+.status .dot { flex: none; width: 9px; height: 9px; border-radius: 50%; background: var(--ink-3); }
 .status.ok .dot { background: var(--ok); } .status.demo .dot { background: var(--warn); } .status.err .dot { background: var(--err); }
 
 table.markers { width: 100%; border-collapse: collapse; font-size: .84rem; font-family: var(--mono); font-variant-numeric: tabular-nums; }
@@ -58,7 +58,7 @@ table.markers button { border: none; background: none; color: var(--ink-3); padd
 code { font-family: var(--mono); font-size: .9em; background: var(--screen); border: 1px solid var(--edge); padding: 0 4px; border-radius: 3px; }
 
 /* running state for Single / Continuous / CW */
-.btn.running { background: var(--warn); border-color: var(--warn); color: #1a1a1a; font-weight: 700; }
+.btn.running, .btn.primary.running:hover:not(:disabled) { background: var(--warn); border-color: var(--warn); color: #1a1a1a; font-weight: 700; }
 .btn.running::before { content: ''; display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: #1a1a1a; margin-right: 8px; animation: pulse 1s ease-in-out infinite; vertical-align: 1px; }
 @keyframes pulse { 50% { opacity: .25; } }
 .btn.busy { color: var(--ink-2); }

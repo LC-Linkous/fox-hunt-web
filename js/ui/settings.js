@@ -15,14 +15,14 @@ const DEFAULTS = {
   palette: DEFAULT_PALETTE,   // waterfall and heat-strip colours
   heatStrip: true,        // the strip under the RSSI plot
   attenDb: 0,             // attenuator in line, dB; bookkeeping only (see the Receiver section)
-  mode: 'bench',          // 'bench' | 'hunt' | 'setup' layout
+  mode: 'bench',          // 'bench' | 'hunt' | 'tx' | 'setup' layout
   channels: [],           // the event's frequencies: [{ label, f }] (Setup page)
   seekChannels: false,    // autoseek steps the event channels rather than a scan range
   quieting: false,        // noise quieting from the audio path as a second carrier signal
   wireAudioIn: false,     // this fox's AF_OUT goes to the sound card the page listens to
-  wireAudioOut: false,
-  listen: 0,
-  expectedId: '',         // what the transmitting fox sends, if known (Setup): decoded text is marked against it              // listen level 0..1 for the captured audio (Audio section / hunt page)    // a sound card's output goes to this fox's MIC_IN (SSTV transmit)
+  wireAudioOut: false,    // a sound card's output goes to this fox's MIC_IN (SSTV transmit)
+  listen: 0,              // listen level 0..1 for the captured audio (Audio section / hunt page)
+  expectedId: '',         // what the transmitting fox sends, if known (Setup): decoded text is marked against it
   seekMargin: 20, seekDwell: 30, seekPin: true,
   manualHeading: 0,       // the heading slider, for devices without a compass
 };

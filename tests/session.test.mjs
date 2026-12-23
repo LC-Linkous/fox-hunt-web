@@ -30,9 +30,9 @@ test('recorder: CSV has the location columns, empty when unstamped', () => {
   assert.ok(csv.size > 0);
   return csv.text().then(t => {
     const lines = t.trim().split('\n');
-    assert.equal(lines[0], 'timestamp_iso,t_ms,frequency_mhz,rssi,lat,lon,accuracy_m');
-    assert.ok(lines[1].endsWith(',146.5650,30,37.54,-77.43,8'), lines[1]);
-    assert.ok(lines[4].endsWith(',146.5650,40,,,'), lines[4]);
+    assert.equal(lines[0], 'timestamp_iso,t_ms,frequency_mhz,rssi,lat,lon,accuracy_m,atten_db');
+    assert.ok(lines[1].endsWith(',146.5650,30,37.54,-77.43,8,10'), lines[1]);
+    assert.ok(lines[4].endsWith(',146.5650,40,,,,0'), lines[4]);
   });
 });
 

@@ -31,8 +31,9 @@ import { initConsole } from './ui/console.js';
 import { initSidebar } from './ui/sidebar.js';
 import { download, stamp, canvasPng } from './ui/export.js';
 import { createRecorder } from './ui/recorder.js';
+import { createToast, initShortcuts, createWakeLock } from './ui/quality.js';
 
-const APP_VERSION = '0.15.2';
+const APP_VERSION = '0.15.3';
 const FW_NEEDED = '0.6.2';
 const BURST = 10;                 // readings per `rssi N` while the receiver runs (~1 s of data per round trip)
 const $ = id => document.getElementById(id);
@@ -59,6 +60,9 @@ applyTheme();
 $('appVersion').textContent = 'v' + APP_VERSION; $('fwNeed').textContent = FW_NEEDED;
 initSidebar($('sidebar'));
 const con = initConsole({ log: $('log'), form: $('sendForm'), input: $('sendInput'), handle: $('conHandle'), drawer: $('console'), clearBtn: $('conClear'), copyBtn: $('conCopy'), dlBtn: $('conDl'), dlMode: $('conDlMode') }, sendManual);
+// an error is always in the console; when the console is hidden (Hunt, Setup) or scrolled away it is also shown as a toast
+const toast = createToast($('toast'));
+{ const log = con.err; con.err = t => { log(t); const r = $('log').getBoundingClientRect(); if (!r.height || r.top > window.innerHeight - 60 || r.bottom < 60) toast.show(t); }; }
 const recorder = createRecorder();
 initSettingsPanel($('settingsForm'), key => { if (key === 'hamOnly') applyModel(); if (key === 'palette') state.lut = buildLut(settings.palette); chart.dirty = true; });
 const geo = createGeo({ onChange: () => { $('geoText').textContent = geo.text(); $('geoText').classList.toggle('err', !!geo.error); $('geoBadge').hidden = !geo.on; $('geoChk').checked = geo.on; } });
@@ -75,7 +79,7 @@ applyAtten();
 if (!hasWebSerial()) { $('noSerial').hidden = false; $('connectBtn').disabled = true; }
 
 // ---------------------------------------------------------------- status / model
-function setStatus(text, cls) { $('statusText').textContent = text; $('status').className = 'status ' + (cls || ''); }
+function setStatus(text, cls) { $('statusText').textContent = text; $('statusText').title = text; $('status').className = 'status ' + (cls || ''); }
 function allowedBands() { const m = state.fox?.env; if (!m) return []; return settings.hamOnly ? m.hamBands : m.moduleBands; }
 const bandsText = bands => bands.map(([a, b]) => `${a}–${b}`).join(' and ') + ' MHz';
 
@@ -83,7 +87,7 @@ const bandsText = bands => bands.map(([a, b]) => `${a}–${b}`).join(' and ') + 
 function applyModel() {
   const fox = state.fox, m = fox?.env, set = !!fox?.bandSet;
   const bands = allowedBands();
-  $('bandHint').textContent = !fox ? 'Tunable range appears once a fox is connected.' : !set ? 'Pick the SA868 fitted to this fox from the Module dropdown; the frequency range follows.' : `Tunable: ${bandsText(bands)}${settings.hamOnly ? ' (amateur allocations; widen under Setup)' : ' (the module\'s full range)'}.`;
+  $('bandHint').textContent = !fox ? 'Tunable range appears once a fox is connected.' : !set ? 'Pick the SA868 fitted to this fox under Setup → This fox; the frequency range follows.' : `Tunable: ${bandsText(bands)}${settings.hamOnly ? ' (amateur allocations; widen under Setup)' : ' (the module\'s full range)'}.`;
   $('bandSel').classList.toggle('needs-attention', !!fox && !set);
   if (fox) $('bandSel').value = set ? fox.state.band : 'auto';
   if (bands.length) { $('freq').min = bands[0][0]; $('freq').max = bands[bands.length - 1][1]; }
@@ -156,14 +160,14 @@ function setEnabled(on) {
   $('demoBtn').disabled = on && !state.demo;
   $('demoBtn').classList.toggle('demo-active', on && state.demo); $('demoBtn').setAttribute('aria-pressed', String(on && state.demo));
   $('demoBtn').textContent = on && state.demo ? 'Leave the simulation' : 'Try without hardware';
-  $('connectBtn').textContent = on ? 'Disconnect' : 'Connect to fox';
+  $('connectBtn').textContent = on ? 'Disconnect' : 'Connect to fox'; $('connectBtn').hidden = on && state.demo;   // the simulation has its own way out
   $('connectBtn').disabled = !hasWebSerial() && !state.demo ? true : (on && state.demo);
   $('tunePeakBtn').disabled = !set || !state.scan;
   updateHunt();
 }
 
 // ---------------------------------------------------------------- connect
-async function connect(demo) {
+async function connect(demo, port = null) {
   if (state.fox || state.connecting) return;
   state.connecting = true; $('connectBtn').disabled = true; $('demoBtn').disabled = true;
   const sel = $('bandSel').value;
@@ -171,11 +175,11 @@ async function connect(demo) {
   link.onTx = cmd => con.tx(cmd);
   link.onRx = (body, meta) => con.reply(body, meta);
   link.onRaw = bytes => { if (settings.rawBytes) con.dim('rx ' + bytes.length + ' B: ' + JSON.stringify(new TextDecoder().decode(bytes)).slice(0, 200)); };
-  if (!demo) link.onDrop = e => { con.err('port error: ' + e.message); disconnect(true); };
+  if (!demo) link.onDrop = e => dropped(link.port, e);
   const fox = new Fox(link);
   fox.onWarning = t => con.err('warning: ' + t);
   try {
-    await link.open();
+    await link.open(port);
     if (demo) con.dim('simulated fox ready (no hardware): foxes on 146.565 (keyed) and 433.900 (continuous)');
     await fox.identify();
     // the dropdown sets the band only on a fox that has none; a fox that already knows its module is believed
@@ -184,7 +188,7 @@ async function connect(demo) {
     state.fox = fox; state.demo = demo; state.sqFeeder = null;
     applyModel(); updateHeading();
     setStatus(`${demo ? 'Simulated' : 'Connected'} · ${fox.ident.label}`, demo ? 'demo' : 'ok');
-    if (!fox.bandSet) setStatus(`${demo ? 'Simulated' : 'Connected'} · band not set — pick the module ↑`, 'err');
+    if (!fox.bandSet) setStatus(`${demo ? 'Simulated' : 'Connected'} · band not set — pick the module under Setup`, 'err');
     chart.dirty = true;
   } catch (e) {
     con.err('connect failed: ' + e.message); setStatus('Connection failed — ' + e.message, 'err');
@@ -193,7 +197,21 @@ async function connect(demo) {
     applyModel();
   } finally { state.connecting = false; $('connectBtn').disabled = !navigator.serial; $('demoBtn').disabled = false; }
 }
+// A cable knocked loose: when the same fox comes back, reconnect without the chooser and pick the receiver up again.
+// Arming is never restored (the board rebooted, and that is the point of arming).
+let awaiting = null;   // { port, live }
+async function dropped(port, e) {
+  const live = state.live; con.err('port error: ' + e.message); await disconnect(true);
+  awaiting = { port, live }; setStatus('Fox unplugged — plug it back in and it reconnects', 'err');
+}
+navigator.serial?.addEventListener?.('connect', async e => {
+  const w = awaiting; if (!w || e.target !== w.port) return;
+  awaiting = null; setStatus('Fox is back — waiting for it to boot', 'demo');
+  for (let i = 0; i < 4 && !state.fox && !state.connecting; i++) { await new Promise(r => setTimeout(r, 1500)); await connect(false, w.port); }
+  if (state.fox && w.live) startLive();
+});
 async function disconnect(silent) {
+  awaiting = null;
   if (!state.fox) return;
   stopLive(); stopScanLoop(); stopTxPoll(); stopSeek(); stopDecodePoll();
   if (!silent && state.fox.state.txAvailable) { try { await state.fox.rx(); } catch {} }   // beacon off, unkeyed, before the port closes
@@ -202,7 +220,7 @@ async function disconnect(silent) {
   if (!silent) await fox.link.close(); else try { await fox.link.close(); } catch {}
   setStatus('Not connected', ''); applyModel(); chart.dirty = true;
 }
-$('connectBtn').addEventListener('click', () => state.fox ? disconnect() : connect(false));
+$('connectBtn').addEventListener('click', () => { awaiting = null; state.fox ? disconnect() : connect(false); });
 // a page closed or reloaded mid-TX: the firmware's own deadline unkeys within 60 s; this asks for receive right away where the browser still allows a write
 window.addEventListener('pagehide', () => { for (const f of [state.fox]) if (f?.state.txAvailable && (f.state.keyed || f.state.foxRunning)) { try { f.link.writeSync?.('rx\r\n'); } catch {} } });
 $('demoBtn').addEventListener('click', () => state.fox ? disconnect() : connect(true));
@@ -226,7 +244,7 @@ $('bandSel').addEventListener('change', async () => {
 function requestedFreq() {
   const f = parseFloat($('freq').value); const bands = allowedBands();
   if (!Number.isFinite(f)) throw new Error('enter a frequency in MHz');
-  if (!inBands(f, bands)) throw new Error(`${f} MHz is outside ${bandsText(bands)}${settings.hamOnly ? ' — widen the range in Settings for the module\'s full span' : ''}`);
+  if (!inBands(f, bands)) throw new Error(`${f} MHz is outside ${bandsText(bands)}${settings.hamOnly ? ' — widen the range under Setup for the module\'s full span' : ''}`);
   return f;
 }
 async function tune() {
@@ -457,7 +475,7 @@ function showTxTag() {
 function showTxStrip() {
   const a = state.fox, parts = txStatusText();
   const light = $('txLight'); light.className = 'tx-light' + (parts.length ? ' on' : a?.state.armed ? ' armed' : '');
-  $('txStripText').textContent = !a ? 'not connected' : !a.state.txAvailable ? 'this fox runs the receive-only build: nothing here can key it. The second-fox card still works with a TX-build fox.' : parts.length ? 'ON THE AIR — ' + parts.join(' · ') : a.state.armed ? `armed · ${a.state.callsign} · ${fmtMHz(a.state.freq)} · nothing keyed` : `disarmed · ${a.state.callsign === 'N0CALL' ? 'no callsign stored' : a.state.callsign} · tick the arm box to key`;
+  $('txStripText').textContent = !a ? 'not connected' : !a.state.txAvailable ? 'this fox runs the receive-only build: nothing here can key it. Install the transmit build under Setup to use this tab.' : parts.length ? 'ON THE AIR — ' + parts.join(' · ') : a.state.armed ? `armed · ${a.state.callsign} · ${fmtMHz(a.state.freq)} · nothing keyed` : `disarmed · ${a.state.callsign === 'N0CALL' ? 'no callsign stored' : a.state.callsign} · tick the arm box to key`;
 }
 
 // ---------------------------------------------------------------- event channels
@@ -594,12 +612,12 @@ board.onChange = renderBoard;
 function huntGuide(st, live, last, sLeft) {
   const g = $('hGuide'), fox = state.fox; let step, text, on = false;
   if (!fox) { step = 1; text = 'Connect a fox (or try the simulated one), then Start receiver on the fox\'s channel — or Seek to find it.'; }
-  else if (!fox.bandSet) { step = 1; text = 'Pick the SA868 fitted to this fox from the Module dropdown.'; }
+  else if (!fox.bandSet) { step = 1; text = 'Pick the SA868 fitted to this fox under Setup → This fox.'; }
   else if (state.capturing) { step = 4; on = true; text = 'Turn a full circle, slowly, then release. The polar plot fills as you go.'; }
   else if (state.seeking && !state.seekDwelling) { step = 1; text = 'Seeking: stepping the channels. It stops where a signal rises over that channel\'s floor.'; }
   else if (!live) { step = 1; text = `Start receiver to listen on ${fmtMHz(fox.state.freq)}${channels().length > 1 ? ', or Seek to step the event channels' : ''}.`; }
   else if (st.on) { step = 3; on = true; text = `FOX IS ON — walk toward the warmer number; with a yagi, swing it and note where RSSI peaks (max ${state.max}). Hold Capture for a bearing.`; }
-  else if (st.cycles === 0) { step = 2; text = `Listening on ${fmtMHz(fox.state.freq)}. RSSI ${last?.rssi >= 0 ? last.rssi : '—'} is the floor; the fox keying will jump it. Stay here until it does.`; }
+  else if (st.cycles === 0) { step = 2; text = `Listening on ${fmtMHz(fox.state.freq)}. RSSI is ${last?.rssi >= 0 ? last.rssi : '—'} now. Stay here until it jumps up and drops back: that is one burst.`; }
   else if (st.cycles === 1) { step = 2; text = 'One burst heard. One more and the countdown will say when the next comes — stay on the channel.'; }
   else if (sLeft != null && sLeft > 8) { step = 3; text = `Gap: ${Math.round(sLeft)} s until the fox keys again. Move toward the last peak now; be still and ready when it comes back.`; }
   else if (sLeft != null) { step = 3; text = 'Coming up — be still, antenna ready, eyes on the number.'; }
@@ -620,7 +638,7 @@ function updateHunt() {
   { const sel = $('hAtten'), v = String(settings.attenDb); let o = [...sel.options].find(x => x.value === v);
     if (!o) { o = sel.querySelector('option[data-custom]') || sel.appendChild(Object.assign(document.createElement('option'), { dataset: { custom: '1' } })); o.dataset.custom = '1'; o.value = v; o.textContent = `${v} dB (custom)`; }
     sel.value = v; }
-  if (settings.mode === 'hunt' && (chart.huntDirty || live)) { chart.huntDirty = false; const a = fit($('huntCanvas')); if (a) renderRssi(a.ctx, a.W, a.H, state.samples, { windowS: Math.min(settings.windowS, 120), range: rssiRange(), maxHold: state.max >= 0 ? state.max : null, freq: state.fox?.state.freq, events: state.events, lut: settings.heatStrip ? state.lut : null, attenDb: settings.attenDb }); }
+  if (settings.mode === 'hunt' && (chart.huntDirty || live)) { chart.huntDirty = false; const a = fit($('huntCanvas')); if (a) renderRssi(a.ctx, a.W, a.H, state.samples, { windowS: Math.min(settings.windowS, 120), range: rssiRange(), maxHold: state.max >= 0 ? state.max : null, events: state.events, lut: settings.heatStrip ? state.lut : null, readout: false }); }
 }
 // the half-second tick only does work while something is happening; an idle page on a phone stays idle
 setInterval(() => { const busy = state.live || state.seeking || state.replaying || state.capturing || board.list().some(x => x.cycle.status().nextAt); if (busy || chart.huntDirty) updateHunt(); if (busy && board.list().length) renderBoard(); }, 500);
@@ -702,7 +720,11 @@ function noteDecoded(text = cwText.tone) {
 $('hAudioBtn').addEventListener('click', () => $('audioBtn').click());
 
 // ---------------------------------------------------------------- recording / export
+let savedCount = 0;   // records already in a file: leaving with more than that asks first
+const markSaved = () => { savedCount = recorder.count(); };
+window.addEventListener('beforeunload', e => { if (!state.replaying && recorder.count() > savedCount) { e.preventDefault(); e.returnValue = ''; } });
 recorder.onChange = () => {
+  if (!recorder.count()) savedCount = 0;
   $('hRecBtn').setAttribute('aria-pressed', String(recorder.on)); $('hRecBtn').textContent = recorder.on ? '● Rec' : 'Rec'; $('hRecBtn').classList.toggle('running', recorder.on);
   $('recReadings').textContent = String(recorder.readings.length); $('recScans').textContent = String(recorder.scans.length);
   const any = recorder.count() > 0; ['recReadingsBtn', 'recScansBtn', 'recJsonBtn', 'recClearBtn'].forEach(id => $(id).disabled = !any);
@@ -713,6 +735,7 @@ $('recReadingsBtn').addEventListener('click', () => download(`fox-readings-${sta
 $('recScansBtn').addEventListener('click', () => download(`fox-scans-${stamp()}.csv`, recorder.scansCsv()));
 $('recJsonBtn').addEventListener('click', () => download(`fox-session-${stamp()}.json`, sessionBlob(recorder, { app: APP_VERSION, device: state.fox?.ident.version || null, band: state.fox?.state.band || null, settings: { ...settings }, board: board.serialize(), bearings: state.captures.map(c => ({ ...c.serialize(), label: c.label })) })));
 $('recClearBtn').addEventListener('click', () => recorder.clear());
+$('recJsonBtn').addEventListener('click', markSaved);
 
 // ---------------------------------------------------------------- replay
 // A loaded session replays through the same acceptors the live fox uses; the
@@ -1098,7 +1121,7 @@ $('fwInstallBtn').addEventListener('click', async () => {
     if (band) { await fox.band(band); con.dim(`installer: band set to ${band}`); }
     if (cs) { await fox.callsign(cs); con.dim(`installer: callsign ${cs.toUpperCase()} stored`); }
     applyModel(); updateHeading();
-    setStatus(`Connected · ${fox.ident.label}`, 'ok'); if (!fox.bandSet) setStatus('Connected · band not set — pick the module ↑', 'err');
+    setStatus(`Connected · ${fox.ident.label}`, 'ok'); if (!fox.bandSet) setStatus('Connected · band not set — pick the module under Setup', 'err');
     fwNote(`installed ${r.version || 'the firmware'}${band ? `, band ${band}` : ''}${cs ? `, callsign ${cs.toUpperCase()}` : ''}. The fox is connected and ready.`);
     chart.dirty = true;
   } catch (e) {
@@ -1175,4 +1198,15 @@ scanCanvas.addEventListener('click', e => {
 });
 
 applyModel(); applyWires();
-setMode(settings.mode === 'hunt' ? 'hunt' : 'bench'); renderBoard(); renderBearings(); updateHeading();
+// links to the installer work from every tab: the section is hidden on Hunt and Transmit
+for (const a of document.querySelectorAll('a[href="#firmwareSection"]')) a.addEventListener('click', e => { e.preventDefault(); setMode('setup'); $('firmwareSection').scrollIntoView(); });
+// keys: nothing here transmits
+initShortcuts({
+  1: () => setMode('bench'), 2: () => setMode('hunt'), 3: () => setMode('tx'), 4: () => setMode('setup'),
+  ' ': () => $('hLiveBtn').click(), s: () => $('hSeekBtn').click(), r: () => $('hRecBtn').click(), p: () => $('hPinBtn').click(),
+  '/': () => { if (settings.mode === 'hunt' || settings.mode === 'setup') setMode('bench'); $('console').scrollIntoView({ block: 'end' }); con.focus(); },
+  Escape: () => toast.hide(),
+});
+const wake = createWakeLock(() => state.live || state.seeking || recorder.on);
+setInterval(wake, 1000); document.addEventListener('visibilitychange', wake);
+setMode(settings.mode); renderBoard(); renderBearings(); updateHeading();

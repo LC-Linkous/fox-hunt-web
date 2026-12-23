@@ -71,6 +71,9 @@
 <li><b>USB serial</b> — the browser's chooser shows the fox; the page refuses a device that does not answer like this firmware.</li>
 </ul>
 
+<h2 id="keys">Keys</h2>
+<p><b>1</b>–<b>4</b> switch tabs · <b>Space</b> starts and stops the receiver · <b>S</b> seeks · <b>R</b> records · <b>P</b> pins the tuned channel · <b>/</b> goes to the console · <b>Esc</b> dismisses a message. They are ignored while you type in a field, and none of them transmits.</p>
+
 <h2 id="local">Running it yourself, and offline</h2>
 <ul>
 <li><b>Locally.</b> The page is static files with no build step. Clone or download the repo, serve the folder (<code>python -m http.server 8000</code>, or any static server), open <code>http://localhost:8000/</code>. Web Serial works on <code>localhost</code>, so a real fox can be used this way; opening <code>index.html</code> straight from the disk does not work because module scripts don't load from <code>file://</code>.</li>

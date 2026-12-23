@@ -14,8 +14,9 @@ export const hasWebSerial = () => 'serial' in navigator;
 export class SerialLink extends ShellLink {
   constructor() { super(); this.port = null; this.reader = null; this.writer = null; this.onDrop = null; }
 
-  async open() {
-    this.port = await navigator.serial.requestPort({ filters: USB_FILTER });
+  /** port: one already granted (a reconnect); without it the browser's chooser opens. */
+  async open(port = null) {
+    this.port = port || await navigator.serial.requestPort({ filters: USB_FILTER });
     await this.port.open({ baudRate: 115200 });
     this.writer = this.port.writable.getWriter();
     this._readLoop();
