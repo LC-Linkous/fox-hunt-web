@@ -83,17 +83,22 @@ ESP32 passes commands and answers between USB and the module's UART.
   firmware involved. The firmware's `volume` setting is that pad's level.
   See [Audio](#audio).
 
-## What it does (v0.15)
+## What it does (v0.17)
 
-Four tabs in the top bar: **Bench** (the sidebar — Receiver, Scan & seek,
-Audio, Session — with the Signal strength, Channels and Audio windows and
-the console), **Hunt** (one column for a phone: channel strip, RSSI and
-countdown, Seek/Pin/Rec, the plot, bearing capture and the bearings
-taken, the board, audio), **Transmit** (this fox: arm, key, Morse as tone
-or keyed carrier, the beacon with a one-click demo preset, squelch test
-pulses, SSTV pictures; the Signal strength window and the console stay
-visible) and **Setup** (the event's channels, this fox — module band,
-callsign, wires — this page, the firmware installer). Transmit is its own
+Four tabs in the top bar. **Hunt** opens first: with nothing connected it
+offers *Connect to fox* or *Try without hardware*; after that it is the
+RSSI, the countdown, the plot, bearing capture, the board and audio, and on
+a phone Start, Seek and Rec stay at the bottom of the screen. **Bench** has
+the frequency, RSSI, max and Start in a strip on top, the RSSI plot, one
+lower window (channels, scan waterfall, board, or an audio view), and the
+tools in the sidebar: Scan and seek, Receiver settings, Audio and decoders,
+Record and replay, Squelch timing. The console is folded to one line at the
+bottom until you open it. **Transmit** is a checklist (firmware, callsign,
+license and antenna, armed), the beacon, and the by-hand tools: key, tone,
+Morse, squelch test pulses, SSTV. While anything is on the air a red bar
+says what, with one *Stop transmitting* button. **Setup** starts with what
+the fox is for, *Listening* or *Hiding*, which picks the firmware it
+installs, then the event's channels, the wires and the page's settings. Transmit is its own
 tab so nothing on the bench can key a fox by accident; a red **TX** tag in
 the top bar shows what is on the air from any tab, and clicking it goes to
 Transmit. Nothing stops a transmission when you switch tabs — a beacon
@@ -114,11 +119,18 @@ keeps running while you show the bench.
   click a bar or a cell to tune there; continuous mode; presets ±150 kHz
   around each fox frequency. A heat strip under the signal-strength plot is
   the single-channel version.
-- **Hunt mode** — a Bench / Hunt switch in the top bar. Hunt is one
+- **Hunt mode** — the first tab, and the one the page opens on. One
   column: the RSSI readout and the countdown to the next burst huge, Start /
   Seek / Skip / Lock / Pin and the attenuator under them, the signal plot,
   the hunt board, the last decoded Morse. Made for a phone held next to a
-  yagi; remembered across loads.
+  yagi; the last tab used is remembered across loads.
+- **Big screen** — Hunt → *Big screen* (or `B`) fills the display for a
+  table or a booth: the RSSI with its channel and its 0–255 scale, the
+  labelled trace, the next burst, and *warmer / colder* against the last
+  burst. That word compares the two bursts' peak RSSI and needs a change of
+  8 counts or more; "colder" is only said once a burst has ended. The 8 is
+  a guess from the simulator until a real fox's noise is measured
+  (`tools/foxdiag.py … rssi`). `Esc` leaves.
 - **Autoseek** — steps the Scan section's channel list like a radio's SEEK:
   stops where RSSI rises over that channel's own learned floor by a margin
   (default 20 counts), listens while it stays up, moves on when it drops or
@@ -227,7 +239,7 @@ everything in the Receiver, Scan & seek, Hunt and Session sections — RSSI,
 scans, autoseek, the burst countdown (from RSSI thresholds), bearings, the
 board, recording and replay — and, with the TX build, keying, tones, Morse
 and the beacon. Each wire adds a layer, and the page shows the matching
-features once you tick the wire under Setup → *Wires on this fox*:
+features once you tick the wire under Setup → *Wires you have soldered*:
 
 | Wire | Adds | Without it |
 |---|---|---|
@@ -282,8 +294,8 @@ page tried to hold both ports itself — the *bench pair* — and that is gone.)
 ### Carrier-keyed Morse, decoded on the fox (firmware 0.6.0)
 
 A fox can send its Morse as **carrier keying** — PTT on for a dit or dah,
-off for the gap — instead of, or on top of, a tone (Transmit → *How Morse
-goes on the air*). The receiving fox's SQ wire then sees the Morse as
+off for the gap — instead of, or on top of, a tone (Transmit → *Morse
+as*). The receiving fox's SQ wire then sees the Morse as
 carrier edges, and the firmware decodes it itself: tick *Decode on the fox*
 under Bench → Audio, and the text appears there, on the Hunt tab and in the
 decoded log, with no audio path, no sound card and no microphone — only
@@ -310,7 +322,7 @@ bench, nothing the hunt needs.
 ## Keys
 
 `1`–`4` switch tabs, `Space` starts and stops the receiver, `S` seeks, `R`
-records, `P` pins the tuned channel, `/` goes to the console, `Esc`
+records, `P` pins the tuned channel, `B` opens the big screen, `/` goes to the console, `Esc`
 dismisses a message. Ignored while typing in a field; none of them
 transmits.
 

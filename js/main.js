@@ -14,7 +14,7 @@ import { renderScanWaterfall, WATERFALL_ROWS } from './plot/waterfall.js';
 import { buildLut } from './plot/palettes.js';
 import { sessionBlob, parseSession, pickFile, createReplay } from './ui/session.js';
 import { createGeo, hasGeolocation } from './ui/geo.js';
-import { createCycleTracker, createSeeker, createBoard, createEdgeFeeder, findCallsigns } from './hunt.js';
+import { createCycleTracker, createSeeker, createBoard, createEdgeFeeder, createTrend, findCallsigns } from './hunt.js';
 import { createCapture as createBearingCapture, restoreCapture, fixFromBearings, distanceBetween } from './bearing.js';
 import { createCompass } from './ui/compass.js';
 import { renderPolar } from './plot/polar.js';
@@ -33,7 +33,7 @@ import { download, stamp, canvasPng } from './ui/export.js';
 import { createRecorder } from './ui/recorder.js';
 import { createToast, initShortcuts, createWakeLock } from './ui/quality.js';
 
-const APP_VERSION = '0.15.3';
+const APP_VERSION = '0.17.0';
 const FW_NEEDED = '0.6.2';
 const BURST = 10;                 // readings per `rssi N` while the receiver runs (~1 s of data per round trip)
 const $ = id => document.getElementById(id);
@@ -46,9 +46,9 @@ const state = {
   keyed: false, foxRunning: false, txPoll: null, connecting: false,
   gen: { live: 0, scan: 0, seek: 0 },   // bumped on every stop: a loop that wakes from an await with a stale generation exits
   audio: { view: 'waterfall', running: false, cw: null, sstv: null, picture: false, rows: [], toneOn: [], carrierOn: [], binHz: 48000 / 2048 },
-  scanView: 'bars', rows: [], rowsF: null, wfHover: null, lut: null, replaying: false,
+  pane: 'scan', scanView: 'bars', rows: [], rowsF: null, wfHover: null, lut: null, replaying: false,
   seeking: false, seekDwelling: false, cycle: createCycleTracker(), lastId: null,
-  captures: [], capturing: null, lastFix: null,
+  captures: [], capturing: null, lastFix: null, trend: createTrend(), big: false,
 };
 const board = createBoard();
 const sstvTx = { playout: createPlayout(), image: null, samples: null, mode: null, busy: false };   // SSTV transmit, wired up below
@@ -58,12 +58,16 @@ const chart = { dirty: true };
 
 applyTheme();
 $('appVersion').textContent = 'v' + APP_VERSION; $('fwNeed').textContent = FW_NEEDED;
-initSidebar($('sidebar'));
+const sidebar = initSidebar($('sidebar'));
 const con = initConsole({ log: $('log'), form: $('sendForm'), input: $('sendInput'), handle: $('conHandle'), drawer: $('console'), clearBtn: $('conClear'), copyBtn: $('conCopy'), dlBtn: $('conDl'), dlMode: $('conDlMode') }, sendManual);
 // an error is always in the console; when the console is hidden (Hunt, Setup) or scrolled away it is also shown as a toast
 const toast = createToast($('toast'));
 { const log = con.err; con.err = t => { log(t); const r = $('log').getBoundingClientRect(); if (!r.height || r.top > window.innerHeight - 60 || r.bottom < 60) toast.show(t); }; }
 const recorder = createRecorder();
+function openConsole(on) { $('console').classList.toggle('closed', !on); $('conToggle').textContent = on ? 'Close console' : 'Open console'; $('conToggle').setAttribute('aria-expanded', String(on)); if (settings.consoleOpen !== on) { settings.consoleOpen = on; saveSettings(); } if (on) $('log').scrollTop = $('log').scrollHeight; }
+$('conToggle').addEventListener('click', () => openConsole($('console').classList.contains('closed'))); openConsole(!!settings.consoleOpen);
+// folded, the bar still shows the last thing said
+new MutationObserver(() => { const e = $('log').lastElementChild; $('conLast').textContent = e ? e.textContent.split('\n')[0].slice(0, 140) : ''; }).observe($('log'), { childList: true });
 initSettingsPanel($('settingsForm'), key => { if (key === 'hamOnly') applyModel(); if (key === 'palette') state.lut = buildLut(settings.palette); chart.dirty = true; });
 const geo = createGeo({ onChange: () => { $('geoText').textContent = geo.text(); $('geoText').classList.toggle('err', !!geo.error); $('geoBadge').hidden = !geo.on; $('geoChk').checked = geo.on; } });
 if (!hasGeolocation()) { $('geoChk').disabled = true; $('geoText').textContent = 'not available in this browser'; }
@@ -87,7 +91,7 @@ const bandsText = bands => bands.map(([a, b]) => `${a}–${b}`).join(' and ') + 
 function applyModel() {
   const fox = state.fox, m = fox?.env, set = !!fox?.bandSet;
   const bands = allowedBands();
-  $('bandHint').textContent = !fox ? 'Tunable range appears once a fox is connected.' : !set ? 'Pick the SA868 fitted to this fox under Setup → This fox; the frequency range follows.' : `Tunable: ${bandsText(bands)}${settings.hamOnly ? ' (amateur allocations; widen under Setup)' : ' (the module\'s full range)'}.`;
+  $('bandHint').textContent = !fox ? 'Tunable range appears once a fox is connected.' : !set ? 'Pick the SA868 fitted to this fox under Setup; the frequency range follows.' : `Tunable: ${bandsText(bands)}${settings.hamOnly ? ' (amateur allocations; widen under Setup)' : ' (the module\'s full range)'}.`;
   $('bandSel').classList.toggle('needs-attention', !!fox && !set);
   if (fox) $('bandSel').value = set ? fox.state.band : 'auto';
   if (bands.length) { $('freq').min = bands[0][0]; $('freq').max = bands[bands.length - 1][1]; }
@@ -113,24 +117,42 @@ function applyModel() {
   $('foxDecodeChk').checked = !!fox?.state.decode; $('foxDecodeChk').disabled = !fox?.state.sqWire || (fox.ident.build?.[1] ?? 0) < 6;
   if (fox !== foxDecode.fox) { foxDecode.fox = fox; foxDecode.bursts.clear(); if (fox?.state.decode) startDecodePoll(); else stopDecodePoll(); }
   $('sqtClearBtn').disabled = $('sqtReadBtn').disabled = !fox?.state.sqWire; showFoxDecode();
-  if (fox) $('callsign').value = fox.state.callsign === 'N0CALL' ? '' : fox.state.callsign;
+  showBoard();
   $('tunedNow').textContent = set && Number.isFinite(fox.state.freq) ? fmtMHz(fox.state.freq) : '—';
   applyTx();
   if (settings.mode === 'hunt') renderHuntChannels(); showTxStrip();
   if (fox?.state.armed) startTxPoll(); else stopTxPoll();   // a reload while armed or beaconing: keep watching it
   setEnabled(!!fox);
   updateScanCount();
+  showStart();
 }
+// Setup's role and callsign follow the fox when a fox (or its stored callsign) changes, not on every refresh: typing is left alone
+const shown = { fox: null, cs: null };
+const role = () => $('roleTx').checked ? 'tx' : 'rx';
+function setRole(r) { $(r === 'tx' ? 'roleTx' : 'roleRx').checked = true; $('fwInstallBtn').textContent = `Install the ${r === 'tx' ? 'transmit' : 'listening'} firmware`; }
+function showBoard() {
+  const fox = state.fox;
+  if (!fox) { if (shown.fox) { $('callsign').value = ''; shown.fox = null; shown.cs = null; } $('fwBoardText').textContent = 'Connect a fox to see what is on it.'; return; }   // the next fox must not inherit this one's callsign
+  const cs = fox.state.callsign === 'N0CALL' ? '' : fox.state.callsign, avail = !!fox.state.txAvailable;
+  if (fox !== shown.fox) setRole(avail ? 'tx' : 'rx');
+  if (fox !== shown.fox || cs !== shown.cs) { if (cs) $('callsign').value = cs; }
+  shown.fox = fox; shown.cs = cs;
+  $('fwBoardText').textContent = `On the board now: ${fox.ident.firmware}, ${avail ? 'transmit' : 'listening'}${fox.ident.firmware === FW_NEEDED ? ', up to date' : ` (this page has ${FW_NEEDED})`}`;
+}
+for (const id of ['roleRx', 'roleTx']) $(id).addEventListener('change', () => setRole(role()));
 /** The Transmit section reflects the firmware's gates: available, callsign, armed. */
 function applyTx() {
   const fox = state.fox, avail = !!fox?.state.txAvailable, cs = fox?.state.callsign || '';
-  $('txDisabledNote').hidden = !fox || avail; $('txControls').hidden = !avail;
+  for (const el of document.querySelectorAll('.tx-only')) el.hidden = !avail;
   $('rxBadge').hidden = !fox || avail; $('rxBadge').textContent = 'RX only';
+  const armed = avail && !!fox.state.armed, hasCall = !!fox && !!cs && cs !== 'N0CALL';
+  const step = (id, done) => $(id).classList.toggle('done', !!done);
+  step('stepFw', avail); step('stepCall', hasCall); step('stepArm', armed); step('stepArmed', armed);
+  $('stepFwText').textContent = !fox ? 'Connect a fox first.' : avail ? `Installed, ${fox.ident.firmware}` : 'This fox runs the listening firmware, so nothing here can key it.'; $('stepFwBtn').hidden = !fox || avail;
+  $('txCallsign').textContent = !fox ? '—' : hasCall ? `${cs}, kept on the board` : 'None stored yet.'; $('stepCallBtn').hidden = !fox || hasCall;
+  $('txArm').checked = armed; $('txArm').disabled = !avail || !hasCall; $('txDisarmBtn').hidden = !armed;
+  $('txState').textContent = !avail ? '—' : fox.state.foxRunning ? 'armed, beacon running' : fox.state.keyed ? `keyed${fox.state.keyedLeft > 0 ? `, ${fox.state.keyedLeft.toFixed(1)} s left` : ''}` : armed ? 'armed' : 'disarmed';
   if (!avail) { showTxTag(); return; }
-  const armed = !!fox.state.armed, hasCall = cs && cs !== 'N0CALL';
-  $('txCallsign').textContent = hasCall ? cs : 'not set — store one under Setup';
-  $('txArm').checked = armed; $('txArm').disabled = !hasCall;
-  $('txState').textContent = fox.state.keyed ? `keyed, ${fox.state.keyedLeft.toFixed(1)} s left` : armed ? 'armed' : 'disarmed';
   ['txPower', 'txWpm', 'keyBtn', 'toneBtn', 'morseText', 'morseBtn', 'foxMsg', 'foxDelay', 'foxBtn'].forEach(id => $(id).disabled = !armed);
   const quiet = id => document.activeElement !== $(id);   // a field being typed in keeps what is typed
   const fw6 = (fox.ident.build?.[1] ?? 0) >= 6;   // `keying`, `keytest`, `decode` arrived in firmware 0.6.0
@@ -141,8 +163,8 @@ function applyTx() {
   if (!$('foxMsg').value) $('foxMsg').value = fox.state.foxmsg; if (quiet('foxDelay')) $('foxDelay').value = fox.state.foxdelay;
   if (!$('morseText').value && hasCall) $('morseText').value = `${cs} FOX`;
   state.foxRunning = fox.state.foxRunning; state.keyed = fox.state.keyed;
-  const fb = $('foxBtn'); fb.textContent = state.foxRunning ? 'Stop beacon' : 'Start beacon'; fb.setAttribute('aria-pressed', String(state.foxRunning)); fb.classList.toggle('running', state.foxRunning);
-  $('foxStatusLine').textContent = state.foxRunning ? `running, ${fox.state.foxCycles} cycles` : `stopped${fox.state.foxCycles ? `, ${fox.state.foxCycles} cycles sent` : ''}`;
+  const fb = $('foxBtn'); fb.textContent = 'Start beacon'; fb.hidden = state.foxRunning; fb.setAttribute('aria-pressed', String(state.foxRunning));
+  $('foxStatusLine').textContent = state.foxRunning ? `running, ${fox.state.foxCycles} cycle${fox.state.foxCycles === 1 ? '' : 's'}` : `stopped${fox.state.foxCycles ? `, ${fox.state.foxCycles} cycle${fox.state.foxCycles === 1 ? '' : 's'} sent` : ''}`;
   showTxTag();
   morseEstimate(); sstvTxEnable();
 }
@@ -153,7 +175,7 @@ function setEnabled(on) {
   $('pinPeakBtn').disabled = !set || !state.scan;
   $('scanEventBtn').disabled = !set || !channels().length;
   ['captureBtn', 'hCaptureBtn'].forEach(id => $(id).disabled = !set);
-  ['bwSel', 'sqSel', 'volSel', 'callsign', 'callsignBtn'].forEach(id => $(id).disabled = !on);
+  ['bwSel', 'sqSel', 'volSel', 'callsignBtn'].forEach(id => $(id).disabled = !on);
   $('sqWire').disabled = !on || !state.fox.ident.build || state.fox.ident.build[1] < 4;   // `sq`/`events` arrived in firmware 0.4.0
   con.setEnabled(on);
   $('rxBadge').hidden = !on || !!state.fox?.state.txAvailable;
@@ -261,7 +283,7 @@ $('volSel').addEventListener('change', async () => { try { await state.fox?.volu
 
 function takeSample(t, rssi, f) {
   state.samples.push({ t, rssi, f }); if (state.samples.length > 20000) state.samples.shift(); chart.huntDirty = true;
-  if (f != null) { if (board.get(f)?.cycle !== state.cycle) state.cycle.feed(t, rssi); board.note(f, t, rssi); }   // a pinned channel's tracker is fed by the board
+  if (f != null) { if (board.get(f)?.cycle !== state.cycle) state.cycle.feed(t, rssi); board.note(f, t, rssi); state.trend.feed(t, rssi, state.cycle.on, f); }   // a pinned channel's tracker is fed by the board
   if (state.capturing && rssi >= 0) { const h = compass.at(t); if (Number.isFinite(h)) { state.capturing.add(h, rssi); state.liveBearing = { h, r: rssi }; } }
   if (rssi > state.max) state.max = rssi;
   $('rssiNow').textContent = rssi >= 0 ? String(rssi) : 'no reply'; $('rssiNow').classList.toggle('dim', rssi < 0);
@@ -358,7 +380,7 @@ async function liveLoop() {
   }
   if (state.gen.live === gen) stopLive();
 }
-function stopLive() { state.live = false; state.gen.live++; for (const id of ['liveBtn', 'hLiveBtn']) { const b = $(id); b.textContent = 'Start receiver'; b.classList.remove('running'); b.setAttribute('aria-pressed', 'false'); } $('rateNow').textContent = '—'; }
+function stopLive() { state.live = false; state.gen.live++; for (const id of ['liveBtn', 'hLiveBtn']) { const b = $(id); b.textContent = 'Start receiver'; b.classList.remove('running'); b.setAttribute('aria-pressed', 'false'); } $('rateNow').textContent = '—'; chart.huntDirty = true; if (state.big) updateHunt(); }
 function startLive() { if (!state.fox?.bandSet || state.live) return; if (state.replaying) exitReplay(); stopSeek(); state.live = true; $('hStatus').textContent = ''; liveLoop(); }
 $('liveBtn').addEventListener('click', () => { if (state.live) { stopLive(); state.fox?.cancel(); } else startLive(); });
 $('hLiveBtn').addEventListener('click', () => { if (state.live) { stopLive(); state.fox?.cancel(); } else startLive(); });
@@ -406,7 +428,17 @@ function acceptScan(s) {
 }
 function setScanView(v) { state.scanView = v; $('wBoard').hidden = v !== 'board'; $('scanCanvas').style.visibility = v === 'board' ? 'hidden' : ''; if (v === 'board') renderBoard(); document.querySelectorAll('[data-scan-view]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.scanView === v))); $('scanCanvas').style.cursor = v === 'bars' ? 'pointer' : 'crosshair'; if (state.scan) acceptScanHead(); chart.dirty = true; }
 function acceptScanHead() { const s = state.scan; $('scanHead').textContent = `${s.n} channels, ${s.start.toFixed(4)}–${s.stop.toFixed(4)} MHz, step ${s.stepKHz} kHz${state.scanView === 'waterfall' ? ` · ${state.rows.length} scan${state.rows.length === 1 ? '' : 's'}` : ''}`; }
-document.querySelectorAll('[data-scan-view]').forEach(b => b.addEventListener('click', () => setScanView(b.dataset.scanView)));
+document.querySelectorAll('[data-scan-view]').forEach(b => b.addEventListener('click', () => { setScanView(b.dataset.scanView); showPane('scan'); }));
+/** The Bench's lower window holds one view at a time; starting a scan or the audio brings its own view up. */
+function showPane(p) {
+  state.pane = p; $('scanWrap').hidden = p !== 'scan'; $('audioWrap').hidden = p !== 'audio'; $('scanHead').hidden = p !== 'scan'; $('audioHead').hidden = p !== 'audio';
+  document.querySelectorAll('[data-scan-view]').forEach(b => b.setAttribute('aria-pressed', String(p === 'scan' && b.dataset.scanView === state.scanView)));
+  document.querySelectorAll('[data-audio-view]').forEach(b => b.setAttribute('aria-pressed', String(p === 'audio' && b.dataset.audioView === state.audio.view)));
+  chart.dirty = true;
+}
+for (const id of ['scanBtn', 'scanLoopBtn', 'scanEventBtn', 'seekBtn']) $(id).addEventListener('click', () => showPane('scan'));
+$('audioBtn').addEventListener('click', () => { if (!capture.running) showPane('audio'); }, true);
+$('wavOpenBtn').addEventListener('click', () => showPane('audio'));
 async function scanLoop() {
   const gen = ++state.gen.scan;
   const b = $('scanLoopBtn'); b.textContent = 'Stop scanning'; b.classList.add('running'); b.setAttribute('aria-pressed', 'true'); $('scanBtn').disabled = true;
@@ -432,7 +464,8 @@ $('pinPeakBtn').addEventListener('click', () => { const s = state.scan; if (!s) 
 
 // ---------------------------------------------------------------- hunt: mode, seek, board, countdown
 function setMode(m) {
-  if (!['bench', 'hunt', 'tx', 'setup'].includes(m)) m = 'bench';
+  if (!['bench', 'hunt', 'tx', 'setup'].includes(m)) m = 'hunt';
+  if (state.big) setBig(false);
   settings.mode = m; saveSettings(); chart.huntDirty = true; polarDirty = true;
   for (const v of ['hunt', 'tx', 'setup']) document.body.classList.toggle(v, m === v);
   $('huntPanel').hidden = m !== 'hunt'; $('setupPanel').hidden = m !== 'setup'; $('txPanel').hidden = m !== 'tx';
@@ -440,11 +473,48 @@ function setMode(m) {
   if (m === 'setup') renderChannels();
   if (m === 'hunt') renderHuntChannels();
   if (m === 'tx') showTxStrip();
-  updateHunt(); chart.dirty = true;
+  showStart(); updateHunt(); chart.dirty = true;
 }
+// first run: Hunt with nothing connected and nothing to look at. Readings from a fox just disconnected keep the hunt page up.
+let loadFromStart = false;
+function showStart() {
+  const on = settings.mode === 'hunt' && !state.big && !state.fox && !state.replaying && !state.samples.length;
+  document.body.classList.toggle('start', on); $('startPanel').hidden = !on; $('huntPanel').hidden = on || state.big || settings.mode !== 'hunt';
+}
+$('sConnectBtn').addEventListener('click', () => $('connectBtn').click()); $('sDemoBtn').addEventListener('click', () => $('demoBtn').click());
+$('sStockBtn').addEventListener('click', () => { setMode('setup'); $('fwInstallBtn').focus(); });
+$('sLoadBtn').addEventListener('click', () => { loadFromStart = true; $('sessLoadBtn').click(); });
+if (!hasWebSerial()) { $('sConnectBtn').disabled = true; $('sNote').textContent = 'This browser cannot open USB serial ports. Use Chrome or Edge on a laptop to connect a fox; the simulation and saved sessions work here.'; }
 $('hHelpBtn').addEventListener('click', () => { const h = $('hHelp'); h.hidden = !h.hidden; $('hHelpBtn').setAttribute('aria-expanded', String(!h.hidden)); });
 $('modeBench').addEventListener('click', () => setMode('bench')); $('modeHunt').addEventListener('click', () => setMode('hunt')); $('modeTx').addEventListener('click', () => setMode('tx')); $('modeSetup').addEventListener('click', () => setMode('setup'));
 $('txBadge').addEventListener('click', () => setMode('tx'));
+// the big screen: the hunt's RSSI for people standing back from a table. Everything it shows is on Hunt too.
+function setBig(on) {
+  if (state.big === on) return;
+  if (on && settings.mode !== 'hunt') setMode('hunt');
+  state.big = on; document.body.classList.toggle('big', on); $('bigPanel').hidden = !on; showStart();
+  if (on) document.documentElement.requestFullscreen?.().catch(() => {}); else if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+  chart.huntDirty = true; polarDirty = true; updateHunt();
+}
+$('hBigBtn').addEventListener('click', () => setBig(true)); $('bLeaveBtn').addEventListener('click', () => { setBig(false); $('hBigBtn').focus(); });
+$('bLiveBtn').addEventListener('click', () => $('hLiveBtn').click());
+document.addEventListener('fullscreenchange', () => { if (!document.fullscreenElement) setBig(false); });   // Esc in full screen never reaches the page as a key
+function updateBig(st, live, last, cd) {
+  const fox = state.fox, f = last?.f ?? fox?.state.freq, tr = state.trend.compare(), shown = live || state.replaying;
+  const name = channels().find(c => f != null && Math.abs(c.f - f) < 1e-6)?.label;
+  $('bFreq').textContent = f == null ? '' : `· ${fmtMHz(f)}${name ? ` · ${name}` : ''}${state.replaying ? ' · replay' : state.demo ? ' · simulated' : ''}`;
+  $('bRssi').textContent = shown && last?.rssi >= 0 ? String(last.rssi) : '—'; $('bRssi').classList.toggle('dim', !shown);
+  $('bSub').textContent = `out of 255${state.max >= 0 ? ` · max ${state.max}` : ''}${settings.attenDb ? ` · ${settings.attenDb} dB atten` : ''}`;
+  $('bWord').textContent = tr ? { warmer: 'WARMER', colder: 'COLDER', same: 'SAME' }[tr.word] : '—'; $('bWord').dataset.word = tr?.word || '';
+  $('bDelta').textContent = tr ? `peak RSSI ${tr.level}, ${tr.delta > 0 ? 'up' : tr.delta < 0 ? 'down' : 'no change'}${tr.delta ? ` ${Math.abs(tr.delta)}` : ''}` : 'needs two bursts';
+  $('bNext').textContent = cd; $('bNext').className = 'next' + (st.on ? ' now' : '');
+  const id = state.lastId && f != null && Math.abs(state.lastId.f - f) < 1e-6 ? state.lastId.call : ''; $('bIdBox').hidden = !id; $('bId').textContent = id;
+  $('bLiveBtn').textContent = state.live ? 'Stop receiver' : 'Start receiver'; $('bLiveBtn').classList.toggle('running', state.live); $('bLiveBtn').disabled = !fox?.bandSet;
+  $('bLine').textContent = !fox && !state.replaying ? 'Leave the big screen and connect a fox' : !shown ? 'Press Start receiver' : st.on ? 'FOX IS ON: walk toward the bigger RSSI' : st.cycles || tr ? 'The fox is quiet. It will key again' : 'Listening for the fox';
+  const a = fit($('bCanvas')); if (!a) return;
+  const k = Math.max(1, a.H / 170); a.ctx.scale(k, k);   // the axis text grows with the screen
+  renderRssi(a.ctx, a.W / k, a.H / k, state.samples, { windowS: Math.max(60, Math.min(settings.windowS, 120)), range: rssiRange(), maxHold: state.max >= 0 ? state.max : null, events: state.events, readout: false });
+}
 $('hRecBtn').addEventListener('click', () => recorder.on ? recorder.stop() : recorder.start());
 
 // the hunt page's channel strip: the event channels as big tap targets
@@ -468,14 +538,14 @@ function txStatusText() {
 }
 function showTxTag() {
   const parts = txStatusText(); const on = parts.length > 0;
-  $('txBadge').hidden = !on; $('txBadge').textContent = on ? `● TX · ${parts.join(' · ')}` : '● TX';
-  document.body.classList.toggle('on-air', on);
+  $('txBadge').hidden = !on; $('txBadge').textContent = on ? `● TX · ${parts.join(' · ')}` : '● TX'; $('bTx').hidden = !on; $('bTx').textContent = $('txBadge').textContent;
+  document.body.classList.toggle('on-air', on); $('txStopBtn').hidden = !on;
   showTxStrip();
 }
 function showTxStrip() {
   const a = state.fox, parts = txStatusText();
   const light = $('txLight'); light.className = 'tx-light' + (parts.length ? ' on' : a?.state.armed ? ' armed' : '');
-  $('txStripText').textContent = !a ? 'not connected' : !a.state.txAvailable ? 'this fox runs the receive-only build: nothing here can key it. Install the transmit build under Setup to use this tab.' : parts.length ? 'ON THE AIR — ' + parts.join(' · ') : a.state.armed ? `armed · ${a.state.callsign} · ${fmtMHz(a.state.freq)} · nothing keyed` : `disarmed · ${a.state.callsign === 'N0CALL' ? 'no callsign stored' : a.state.callsign} · tick the arm box to key`;
+  $('txStripText').textContent = !a ? 'not connected' : !a.state.txAvailable ? 'this fox runs the receive-only build: nothing here can key it.' : parts.length ? 'ON THE AIR — ' + parts.join(' · ') : a.state.armed ? `armed · ${a.state.callsign} · ${fmtMHz(a.state.freq)} · nothing keyed` : a.state.callsign === 'N0CALL' ? 'disarmed · store a callsign first (step 2)' : `disarmed · ${a.state.callsign} · confirm step 3 to arm`;
 }
 
 // ---------------------------------------------------------------- event channels
@@ -612,7 +682,7 @@ board.onChange = renderBoard;
 function huntGuide(st, live, last, sLeft) {
   const g = $('hGuide'), fox = state.fox; let step, text, on = false;
   if (!fox) { step = 1; text = 'Connect a fox (or try the simulated one), then Start receiver on the fox\'s channel — or Seek to find it.'; }
-  else if (!fox.bandSet) { step = 1; text = 'Pick the SA868 fitted to this fox under Setup → This fox.'; }
+  else if (!fox.bandSet) { step = 1; text = 'Pick the SA868 fitted to this fox under Setup.'; }
   else if (state.capturing) { step = 4; on = true; text = 'Turn a full circle, slowly, then release. The polar plot fills as you go.'; }
   else if (state.seeking && !state.seekDwelling) { step = 1; text = 'Seeking: stepping the channels. It stops where a signal rises over that channel\'s floor.'; }
   else if (!live) { step = 1; text = `Start receiver to listen on ${fmtMHz(fox.state.freq)}${channels().length > 1 ? ', or Seek to step the event channels' : ''}.`; }
@@ -638,6 +708,7 @@ function updateHunt() {
   { const sel = $('hAtten'), v = String(settings.attenDb); let o = [...sel.options].find(x => x.value === v);
     if (!o) { o = sel.querySelector('option[data-custom]') || sel.appendChild(Object.assign(document.createElement('option'), { dataset: { custom: '1' } })); o.dataset.custom = '1'; o.value = v; o.textContent = `${v} dB (custom)`; }
     sel.value = v; }
+  if (state.big) { if (chart.huntDirty || live) { chart.huntDirty = false; updateBig(st, live, last, cd); } return; }
   if (settings.mode === 'hunt' && (chart.huntDirty || live)) { chart.huntDirty = false; const a = fit($('huntCanvas')); if (a) renderRssi(a.ctx, a.W, a.H, state.samples, { windowS: Math.min(settings.windowS, 120), range: rssiRange(), maxHold: state.max >= 0 ? state.max : null, events: state.events, lut: settings.heatStrip ? state.lut : null, readout: false }); }
 }
 // the half-second tick only does work while something is happening; an idle page on a phone stays idle
@@ -752,6 +823,8 @@ function enterReplay(name) {
   state.samples = []; state.events = []; state.max = -1; state.scan = null; state.rows = []; state.rowsF = null;
   clipSlider.disabled = false; clipSlider.max = replay.events.length; $('clipPlayBtn').disabled = false; $('clipExitBtn').disabled = false;
   replay.seek(0); chart.dirty = true;
+  if (loadFromStart) { setMode('bench'); sidebar.open('session'); }   // the play controls live there
+  loadFromStart = false; showStart();
 }
 function exitReplay() {
   replay.stop(); state.replaying = false; document.body.classList.remove('replaying'); $('replayBadge').hidden = true; $('sessName').textContent = 'A loaded session replays into the windows; the fox is left alone.';
@@ -788,9 +861,10 @@ $('pngScanBtn').addEventListener('click', () => canvasPng($('scanCanvas'), `fox-
 $('scanCsvBtn').addEventListener('click', () => { const s = state.scan; if (!s) return; const rows = ['frequency_mhz,rssi']; for (let i = 0; i < s.n; i++) rows.push(`${s.f[i].toFixed(4)},${s.rssi[i]}`); download(`fox-scan-${stamp()}.csv`, new Blob([rows.join('\n') + '\n'], { type: 'text/csv' })); });
 
 // ---------------------------------------------------------------- fox configuration
+$('callsign').addEventListener('keydown', e => { if (e.key === 'Enter' && !$('callsignBtn').disabled) { e.preventDefault(); $('callsignBtn').click(); } });
 $('callsignBtn').addEventListener('click', async () => {
   const fox = state.fox; if (!fox) return;
-  try { const cs = await fox.callsign($('callsign').value); $('foxStatus').textContent = `callsign ${cs} stored on the board`; $('foxStatus').classList.remove('err'); $('morseText').value = ''; applyTx(); }
+  try { const cs = await fox.callsign($('callsign').value); $('foxStatus').textContent = `callsign ${cs} stored on the board`; $('foxStatus').classList.remove('err'); $('morseText').value = ''; showBoard(); applyTx(); }
   catch (e) { $('foxStatus').textContent = e.message; $('foxStatus').classList.add('err'); }
 });
 
@@ -821,6 +895,17 @@ keyBtn.addEventListener('pointerdown', async e => {
 });
 const keyRelease = async () => { if (!keyHeld) return; keyHeld = false; try { await state.fox.keyOff(); } catch (err) { txErr(err); } keyBtn.setAttribute('aria-pressed', 'false'); keyBtn.textContent = 'Hold to key'; state.keyed = false; $('keyTimer').textContent = ''; applyTx(); };
 keyBtn.addEventListener('pointerup', keyRelease); keyBtn.addEventListener('pointercancel', keyRelease); keyBtn.addEventListener('lostpointercapture', keyRelease);
+// one stop for everything that keys: held key, Morse, pulses, beacon, picture
+$('txStopBtn').addEventListener('click', async () => {
+  const fox = state.fox; if (!fox) return; const cycles = state.foxRunning ? fox.state.foxCycles : null;
+  if (sstvTx.busy) { sstvTx.stopAsked = true; sstvTx.playout.stop(); }
+  try { await fox.cancel(); await fox.rx(); state.keyed = false; txNote(cycles != null ? `beacon stopped after ${cycles} cycle${cycles === 1 ? '' : 's'}` : 'stopped'); }
+  catch (e) { txErr(e); }
+  applyTx();
+});
+$('txDisarmBtn').addEventListener('click', () => { $('txArm').checked = false; $('txArm').dispatchEvent(new Event('change')); });
+$('stepFwBtn').addEventListener('click', () => { setMode('setup'); setRole('tx'); $('fwInstallBtn').focus(); });
+$('stepCallBtn').addEventListener('click', () => { setMode('setup'); $('callsign').focus(); });
 $('txKeying').addEventListener('change', async () => {
   const fox = state.fox; if (!fox) return;
   try { await fox.keying($('txKeying').value); txNote(`keying: ${fox.state.keying}` + (fox.state.keying !== 'tone' ? ' — the receiving fox decodes this from its SQ wire (Bench → Audio → On the fox). Measure the squelch timing first if you have not' : '')); }
@@ -854,8 +939,7 @@ $('morseBtn').addEventListener('click', async () => {
 $('foxBtn').addEventListener('click', async () => {
   const fox = state.fox; if (!fox) return;
   try {
-    if (state.foxRunning) { const n = await fox.foxStop(); txNote(`beacon stopped after ${n} cycle${n === 1 ? '' : 's'}`); }
-    else {
+    {
       stopLive(); stopScanLoop(); stopSeek();
       await fox.foxmsg($('foxMsg').value); await fox.foxdelay(parseInt($('foxDelay').value, 10)); await fox.wpm(parseInt($('txWpm').value, 10));
       await fox.foxStart(); txNote(`beacon running: "${fox.state.callsign} ${fox.state.foxmsg}" every ${fox.state.foxdelay} s`); startTxPoll();
@@ -1055,7 +1139,7 @@ sstvDec.onLine = y => {
   if (y % 4 === 3 || y === m.height - 1) { const ctx = sstvCanvas.getContext('2d'); const img = new ImageData(sstvDec.image.slice(0, (y + 1) * m.width * 4), m.width, y + 1); ctx.putImageData(img, 0, 0); }
   state.audio.picture = true; $('sstvSaveBtn').disabled = false;
 };
-sstvDec.onImage = () => { setAudioView('sstv'); $('sstvCaption').textContent = `${sstvDec.mode.name}, ${sstvDec.mode.width}×${sstvDec.mode.height}, ${new Date().toLocaleTimeString()}`; };
+sstvDec.onImage = () => { setAudioView('sstv'); showPane('audio'); $('sstvCaption').textContent = `${sstvDec.mode.name}, ${sstvDec.mode.width}×${sstvDec.mode.height}, ${new Date().toLocaleTimeString()}`; };
 $('sstvSaveBtn').addEventListener('click', () => canvasPng(sstvCanvas, `fox-sstv-${stamp()}.png`));
 $('sstvResetBtn').addEventListener('click', () => { sstvDec.reset(); });
 // listen: the captured audio to this device's output
@@ -1076,7 +1160,7 @@ $('audioBtn').addEventListener('click', async () => {
   } catch (e) { con.err('audio: ' + e.message); $('audioInfo').textContent = e.name === 'NotAllowedError' ? 'microphone permission refused' : e.message; }
 });
 function setAudioView(v) { state.audio.view = v; $('audioWrap').dataset.view = v; $('cwText').hidden = v !== 'cw'; $('sstvView').hidden = v !== 'sstv'; document.querySelectorAll('[data-audio-view]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.audioView === v))); chart.dirty = true; }
-document.querySelectorAll('[data-audio-view]').forEach(b => b.addEventListener('click', () => setAudioView(b.dataset.audioView)));
+document.querySelectorAll('[data-audio-view]').forEach(b => b.addEventListener('click', () => { setAudioView(b.dataset.audioView); showPane('audio'); }));
 setInterval(() => { if (capture.running) { const st = cwDec.status(); $('cwWpm').textContent = `${st.wpm.toFixed(0)} wpm · ${Math.round(st.toneHz)} Hz`; $('cwSignal').textContent = st.peak - st.floor > 6 ? `${(st.peak - st.floor).toFixed(0)} dB over the floor${st.on ? ' · key down' : ''}${cwDec.autoTone && !st.locked ? ' · no clear pitch, searching' : ''}` : 'no tone'; chart.dirty = true; } }, 250);
 
 
@@ -1089,13 +1173,13 @@ async function loadFirmwareText() { if (fwText) return fwText; const r = await f
 loadFirmwareText().catch(e => { $('fwVersionText').textContent = e.message; });
 const fwNote = (t, err = false) => { $('fwStatus').textContent = t; $('fwStatus').classList.toggle('err', err); };
 $('fwDownloadBtn').addEventListener('click', async () => {
-  try { const text = configureFirmware(await loadFirmwareText(), { txEnabled: $('fwTx').checked }); download('code.py', new Blob([text], { type: 'text/x-python' })); fwNote(`downloaded code.py with TX_ENABLED = ${$('fwTx').checked ? 'True' : 'False'}; save it to the fox with Thonny, or use Install.`); }
+  try { const text = configureFirmware(await loadFirmwareText(), { txEnabled: (role() === 'tx') }); download('code.py', new Blob([text], { type: 'text/x-python' })); fwNote(`downloaded code.py with TX_ENABLED = ${(role() === 'tx') ? 'True' : 'False'}; save it to the fox with Thonny, or use Install.`); }
   catch (e) { fwNote(e.message, true); }
 });
 $('fwInstallBtn').addEventListener('click', async () => {
   const btn = $('fwInstallBtn'); if (btn.disabled) return;
   if (!hasWebSerial()) { fwNote('this browser has no Web Serial; download code.py and use Thonny', true); return; }
-  const tx = $('fwTx').checked;
+  const tx = role() === 'tx', wantBand = $('bandSel').value, wantCall = $('callsign').value.trim().toUpperCase();
   if (tx && !confirm('Install with the transmit commands enabled?\n\nThis needs an amateur radio license. The board still boots in receive and refuses to key until a callsign is stored and the session is armed.')) return;
   let text; try { text = configureFirmware(await loadFirmwareText(), { txEnabled: tx }); } catch (e) { fwNote(e.message, true); return; }
   btn.disabled = true; $('fwProgress').hidden = false; $('fwFill').style.width = '0%';
@@ -1117,7 +1201,8 @@ $('fwInstallBtn').addEventListener('click', async () => {
     if (!opened) { state.fox = null; }                                  // the old Fox object described the old firmware
     await fox.identify();
     state.fox = fox; state.demo = false;
-    const band = $('fwBand').value, cs = $('fwCallsign').value.trim();
+    // what Setup shows, where it differs from what the board already keeps
+    const band = wantBand !== 'auto' && wantBand !== fox.state.band ? wantBand : '', cs = wantCall && wantCall !== fox.state.callsign ? wantCall : '';
     if (band) { await fox.band(band); con.dim(`installer: band set to ${band}`); }
     if (cs) { await fox.callsign(cs); con.dim(`installer: callsign ${cs.toUpperCase()} stored`); }
     applyModel(); updateHeading();
@@ -1202,11 +1287,18 @@ applyModel(); applyWires();
 for (const a of document.querySelectorAll('a[href="#firmwareSection"]')) a.addEventListener('click', e => { e.preventDefault(); setMode('setup'); $('firmwareSection').scrollIntoView(); });
 // keys: nothing here transmits
 initShortcuts({
-  1: () => setMode('bench'), 2: () => setMode('hunt'), 3: () => setMode('tx'), 4: () => setMode('setup'),
+  1: () => setMode('hunt'), 2: () => setMode('bench'), 3: () => setMode('tx'), 4: () => setMode('setup'),
   ' ': () => $('hLiveBtn').click(), s: () => $('hSeekBtn').click(), r: () => $('hRecBtn').click(), p: () => $('hPinBtn').click(),
-  '/': () => { if (settings.mode === 'hunt' || settings.mode === 'setup') setMode('bench'); $('console').scrollIntoView({ block: 'end' }); con.focus(); },
-  Escape: () => toast.hide(),
+  '/': () => { if (settings.mode === 'hunt' || settings.mode === 'setup') setMode('bench'); openConsole(true); $('console').scrollIntoView({ block: 'end' }); con.focus(); },
+  b: () => setBig(!state.big), Escape: () => { if (state.big) setBig(false); else toast.hide(); },
 });
+// what each folded Bench section would say, on its header
+function showSums() {
+  if (settings.mode !== 'bench') return; const fox = state.fox, n = recorder.readings.length, set = (id, t) => { if ($(id).textContent !== t) $(id).textContent = t; };
+  set('sumScan', state.scanLoop ? 'scanning' : state.seeking ? 'seeking' : ''); set('sumRx', `${$('bwSel').value === '1' ? '25' : '12.5'} kHz, squelch ${$('sqSel').value}`);
+  set('sumAudio', capture.running ? 'on' : 'off'); set('sumSess', recorder.on ? 'recording' : n ? `${n} readings` : 'nothing yet'); set('sumSq', fox?.state.sqWire ? '' : 'needs the SQ wire');
+}
+setInterval(showSums, 500);
 const wake = createWakeLock(() => state.live || state.seeking || recorder.on);
 setInterval(wake, 1000); document.addEventListener('visibilitychange', wake);
-setMode(settings.mode); renderBoard(); renderBearings(); updateHeading();
+setMode(location.hash === '#firmwareSection' ? 'setup' : settings.mode); renderBoard(); renderBearings(); updateHeading();

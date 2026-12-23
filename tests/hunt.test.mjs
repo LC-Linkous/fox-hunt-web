@@ -104,3 +104,30 @@ test('edge feeder: SQ-wire edges give exact bursts, flutter is merged, nextAt la
   ef.apply(true, foxNow + 5000 + 4 * 40000); assert.equal(ct.status(now + 20000).on, true);
   ef.apply(false, foxNow + 5000 + 4 * 40000 + 12000); assert.equal(ct.on, false);
 });
+
+import { createTrend } from '../js/hunt.js';
+test('trend: warmer / colder compares bursts, not readings; keyed Morse is one burst; a retune forgets', () => {
+  const tr = createTrend(); let t = 0;
+  const burst = (level, { keyed = false } = {}) => { for (let i = 0; i < 100; i++, t += 100) { const on = !keyed || i % 4 < 2; tr.feed(t, on ? level + (i % 3) - 1 : 30, on, 146.565); } for (let i = 0; i < 100; i++, t += 100) tr.feed(t, 30, false, 146.565); };
+  burst(120); assert.equal(tr.compare(), null, 'one burst is not warmer than anything');
+  burst(140, { keyed: true }); assert.deepEqual([tr.compare().word, tr.compare().delta, tr.compare().live], ['warmer', 20, false]);
+  burst(143); assert.equal(tr.compare().word, 'same');
+  burst(110); assert.deepEqual([tr.compare().word, tr.compare().delta], ['colder', -33]);
+  for (let i = 0; i < 10; i++, t += 100) tr.feed(t, 160, true, 146.565);
+  assert.deepEqual([tr.compare().word, tr.compare().live], ['warmer', true], 'judged while the burst is still on');
+  for (let i = 0; i < 30; i++, t += 100) tr.feed(t, 30, false, 146.565);
+  for (let i = 0; i < 20; i++, t += 100) tr.feed(t, 90, true, 146.565);
+  assert.equal(tr.compare().word, 'warmer', 'weaker so far is not colder yet: the last finished verdict stands');
+  for (let i = 0; i < 30; i++, t += 100) tr.feed(t, 30, false, 146.565);
+  assert.equal(tr.compare().word, 'colder', 'colder once the burst is over');
+  tr.feed(t, 160, true, 433.9); assert.equal(tr.compare(), null);
+});
+
+test('trend: a stationary receiver with fading is not told it moved', () => {
+  const tr = createTrend(); let t = 0; const words = new Set();
+  for (let b = 0; b < 12; b++) {
+    for (let i = 0; i < 120; i++, t += 100) { tr.feed(t, Math.round(215 - 33 * Math.max(0, Math.sin(t / 1100 + b))), true, 146.565); const c = tr.compare(); if (c) words.add(c.word); }
+    for (let i = 0; i < 280; i++, t += 100) tr.feed(t, 28, false, 146.565);
+  }
+  assert.deepEqual([...words], ['same']);
+});

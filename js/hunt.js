@@ -79,6 +79,32 @@ export function createEdgeFeeder(tracker, { minOnMs = 300 } = {}) {
   return ef;
 }
 
+// ---------------------------------------------------------------- warmer / colder
+/**
+ * Compares this burst with the one before it on the same channel, by its peak (the 90th percentile
+ * of the readings while the fox was on: fading pulls the middle of a burst about, the peak much less). Element gaps in keyed Morse are shorter than gapMs, so a whole ID counts as one burst.
+ * compare() is null until there are two bursts to compare: one reading is not warmer than anything.
+ */
+export function createTrend({ step = 8, gapMs = 2500, minReads = 10 } = {}) {
+  const tr = { f: null, cur: [], prev: null, last: null, lastOnT: null };
+  const peak = a => { const s = [...a].sort((x, y) => x - y); return s[Math.floor((s.length - 1) * 0.9)]; };
+  tr.reset = () => { tr.cur = []; tr.prev = null; tr.last = null; tr.lastOnT = null; };
+  tr.feed = (t, rssi, on, f = null) => {
+    if (f !== tr.f) { tr.reset(); tr.f = f; }
+    if (tr.lastOnT != null && t - tr.lastOnT > gapMs && tr.cur.length) { if (tr.cur.length >= minReads) { tr.prev = tr.last; tr.last = peak(tr.cur); } tr.cur = []; }
+    if (on && rssi >= 0) { tr.cur.push(rssi); tr.lastOnT = t; }
+  };
+  /** { word: 'warmer'|'colder'|'same', delta, level, live }. A burst's peak only rises, so mid-burst it can already be warmer but not yet colder. */
+  tr.compare = () => {
+    const now = tr.cur.length >= minReads && tr.last != null ? peak(tr.cur) : null;
+    const live = now != null && now - tr.last >= step, level = live ? now : tr.last, ref = live ? tr.last : tr.prev;
+    if (level == null || ref == null) return null;
+    const delta = level - ref;
+    return { word: delta >= step ? 'warmer' : delta <= -step ? 'colder' : 'same', delta, level, live };
+  };
+  return tr;
+}
+
 // ---------------------------------------------------------------- autoseek
 /**
  * Decides where the receiver goes next. The page tunes and reads; this

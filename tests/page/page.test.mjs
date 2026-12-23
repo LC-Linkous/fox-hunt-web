@@ -36,17 +36,18 @@ after(async () => { if (browser) await browser.close(); if (server) server.close
 const ptest = (name, fn) => test(name, async t => { if (!browser) { if (process.env.REQUIRE_BROWSER) throw new Error('REQUIRE_BROWSER is set and Playwright/Chromium is not available'); return t.skip('Playwright/Chromium not available'); } await fn(t); });
 
 /** A fresh page on the simulated fox, with every console error collected. */
-async function demoPage({ viewport = { width: 1300, height: 900 }, geolocation = null, device = null } = {}) {
+async function demoPage({ viewport = { width: 1300, height: 900 }, geolocation = null, device = null, tab = '#modeBench' } = {}) {
   const ctx = await browser.newContext({ ...(device || { viewport }), ...(geolocation ? { geolocation, permissions: ['geolocation'] } : {}) });
   const page = await ctx.newPage(); const errors = [];
   page.on('pageerror', e => errors.push('pageerror: ' + e.message));
   page.on('console', m => { if (m.type() === 'error') errors.push('console: ' + m.text()); });
-  await page.goto(base + 'index.html'); await page.waitForSelector('#demoBtn');
-  await page.click('#demoBtn'); await page.waitForFunction(() => document.getElementById('statusText').textContent.includes('Simulated'));
+  await page.goto(base + 'index.html'); await page.waitForSelector('#sDemoBtn');
+  await page.click('#sDemoBtn'); await page.waitForFunction(() => document.getElementById('statusText').textContent.includes('Simulated'));
+  if (tab) await page.click(tab);   // most tests start on the Bench; the page itself opens on Hunt
   // open a sidebar section; 'setup' is the Setup page now, so that switches mode (and back to Bench on the next sidebar section)
   const open = async sec => {
     if (sec === 'setup') { await page.click('#modeSetup'); return; }
-    if (sec === 'transmit') { await page.click('#modeTx'); return; }
+    if (sec === 'transmit') { await page.click('#modeTx'); await page.evaluate(() => document.querySelectorAll('#txPanel details').forEach(x => { x.open = true; })); return; }   // with every hand tool unfolded
     if (sec === 'hunt') { await page.click('#modeHunt'); return; }
     if (await page.evaluate(() => document.body.classList.contains('setup') || document.body.classList.contains('tx') || document.body.classList.contains('hunt'))) await page.click('#modeBench');
     const h = page.locator(`section[data-section="${sec}"] h2 button`); if (await h.getAttribute('aria-expanded') !== 'true') await h.click();
@@ -62,7 +63,7 @@ ptest('loads, connects to the simulated fox, identifies it', async () => {
   await d.open('setup'); assert.equal(await d.page.locator('#bandSel').inputValue(), 'dual'); await d.page.click('#modeBench');
   assert.equal(await d.page.locator('#tuneBtn').isDisabled(), false);
   await d.open('setup');
-  assert.equal(await d.text('fwVersion'), '0.6.2'); assert.equal(await d.text('fwNvm'), 'yes');
+  assert.match(await d.text('fwBoardText'), /0\.6\.2, transmit, up to date/); assert.equal(await d.page.locator('#fwNvm').textContent(), 'yes');
   await d.close();
 });
 
@@ -96,9 +97,10 @@ ptest('scan: one scan finds the keyed fox, pin-peak puts it on the board', async
 
 ptest('autoseek stops on the keyed fox and pins it', async () => {
   const d = await demoPage(); await d.open('scan');
-  await d.page.fill('#scanStart', '146.5000'); await d.page.fill('#scanStop', '146.6000'); await d.page.selectOption('#scanStep', '25');
+  // clear of the simulated station on 146.520, which calls every 17 s and would rightly stop the seek too
+  await d.page.fill('#scanStart', '146.5400'); await d.page.fill('#scanStop', '146.6000'); await d.page.selectOption('#scanStep', '25');
   await d.page.click('#seekBtn');
-  await d.page.waitForFunction(() => /(stopped on|on) 146\.5(65|75|50)0 MHz/.test(document.getElementById('seekStatus').textContent), null, { timeout: 60000 });
+  await d.page.waitForFunction(() => /(stopped on|on) 146\.5(40|65|90)0 MHz/.test(document.getElementById('seekStatus').textContent), null, { timeout: 60000 });
   assert.equal(await d.page.locator('#seekSkipBtn').isDisabled(), false);
   await d.page.click('#seekBtn');
   await d.open('hunt'); assert.ok(await d.page.locator('#boardBody tr').count() >= 1);
@@ -195,7 +197,8 @@ ptest('transmit on the receiver fox: arming needs a callsign; the receiver pause
   assert.match(await d.text('txBadge'), /beacon on 146\.5650/);
   await d.page.click('#modeBench'); assert.ok(await d.page.locator('#txBadge').isVisible(), 'tag stays on the bench');
   await d.page.click('#txBadge'); assert.ok(await d.page.locator('#txPanel').isVisible());
-  await d.page.click('#foxBtn'); await d.page.waitForFunction(() => document.getElementById('txBadge').hidden);
+  assert.ok(await d.page.locator('#foxBtn').isHidden(), 'one way to stop while on the air'); await d.page.click('#txStopBtn'); await d.page.waitForFunction(() => document.getElementById('txBadge').hidden);
+  assert.match(await d.text('txStatus'), /beacon stopped/); assert.equal(await d.text('txState'), 'armed');
   await d.page.uncheck('#txArm'); await d.page.waitForFunction(() => document.getElementById('keyBtn').disabled);
   await d.close();
 });
@@ -273,7 +276,7 @@ ptest('errors reach the user where the console is hidden; installer links work f
 
 ptest('keyboard: 1-4 tabs, Space runs the receiver, R records; typing in a field is left alone; nothing transmits', async () => {
   const d = await demoPage(); await d.page.evaluate(() => document.activeElement.blur());
-  await d.page.keyboard.press('2'); assert.ok(await d.page.locator('#huntPanel').isVisible());
+  await d.page.keyboard.press('1'); assert.ok(await d.page.locator('#huntPanel').isVisible());
   await d.page.keyboard.press(' '); await d.page.waitForFunction(() => document.getElementById('hLiveBtn').textContent === 'Stop receiver');
   await d.page.keyboard.press('r'); assert.ok(await d.page.locator('#recBadge').isVisible());
   await d.page.keyboard.press(' '); assert.equal(await d.text('hLiveBtn'), 'Start receiver');
@@ -284,7 +287,7 @@ ptest('keyboard: 1-4 tabs, Space runs the receiver, R records; typing in a field
 });
 
 ptest('a reload comes back to the tab it left; an unsaved recording asks before leaving', async () => {
-  const d = await demoPage(); await d.open('setup'); await d.page.reload(); await d.page.waitForSelector('#demoBtn');
+  const d = await demoPage(); await d.open('setup'); await d.page.reload(); await d.page.waitForSelector('h1');
   assert.ok(await d.page.locator('#setupPanel').isVisible());
   await d.page.click('#demoBtn'); await d.page.waitForFunction(() => document.getElementById('statusText').textContent.includes('Simulated'));
   await d.open('session'); await d.page.click('#recBtn'); await d.open('receiver'); await d.page.click('#oneBtn');
@@ -319,7 +322,7 @@ ptest('unplugged and plugged back in: the same port reconnects without the choos
     serial.requestPort = async () => { chooser++; return port; }; serial.getPorts = async () => [port];
     Object.defineProperty(navigator, 'serial', { value: serial, configurable: true });
   });
-  await page.goto(base + 'index.html'); await page.click('#connectBtn');
+  await page.goto(base + 'index.html'); await page.click('#modeBench'); await page.click('#connectBtn');
   await page.waitForFunction(() => /^Connected/.test(document.getElementById('statusText').textContent), null, { timeout: 10000 });
   await page.click('#liveBtn'); await page.waitForFunction(() => /^\d+$/.test(document.getElementById('rssiNow').textContent));
   await page.evaluate(() => window.__port.yank());
@@ -330,6 +333,96 @@ ptest('unplugged and plugged back in: the same port reconnects without the choos
   assert.equal(await page.evaluate(() => window.__chooser()), 1, 'the chooser opened once, for the first connect');
   assert.equal(await page.evaluate(() => document.getElementById('txArm').checked), false);
   assert.deepEqual(errors, []); await ctx.close();
+});
+
+ptest('Hunt opens first, and once for a browser that remembered Bench; after that the last tab wins', async () => {
+  const d = await demoPage({ tab: null });
+  assert.ok(await d.page.locator('#huntPanel').isVisible()); assert.equal(await d.page.locator('.mode-tabs .btn').first().innerText(), 'Hunt');
+  await d.page.evaluate(() => localStorage.setItem('fox-hunt-web.settings', JSON.stringify({ mode: 'bench' })));
+  await d.page.reload(); await d.page.waitForSelector('h1'); assert.equal(await d.page.locator('#modeHunt').getAttribute('aria-pressed'), 'true', 'shown once after the update');
+  await d.page.click('#modeBench'); await d.page.reload(); await d.page.waitForSelector('h1'); assert.ok(await d.page.locator('#sidebar').isVisible(), 'then Bench is remembered');
+  await d.close();
+});
+
+ptest('big screen: RSSI named with its channel and scale, fits without scrolling, Esc leaves', async () => {
+  for (const viewport of [{ width: 1366, height: 768 }, { width: 1920, height: 1080 }, { width: 1024, height: 768 }]) {
+    const d = await demoPage({ viewport, tab: null });
+    await d.page.click('#hBigBtn'); assert.ok(await d.page.locator('#bigPanel').isVisible()); assert.ok(await d.page.locator('.topbar').isHidden());
+    await d.page.click('#bLiveBtn'); await d.page.waitForFunction(() => /^\d+$/.test(document.getElementById('bRssi').textContent));
+    assert.match(await d.text('bigPanel'), /RSSI · 146\.5650 MHz · simulated/); assert.match(await d.text('bSub'), /out of 255 · max \d+/);
+    assert.equal(await d.text('bWord'), '—', 'no claim before two bursts');
+    const bad = await d.page.evaluate(() => { const W = innerWidth, H = innerHeight; return [...document.querySelectorAll('#bigPanel *')].filter(e => e.offsetParent && (r => r.right > W + 1 || r.bottom > H + 1 || r.left < -1)(e.getBoundingClientRect())).map(e => e.id || e.className); });
+    assert.deepEqual(bad, [], `${viewport.width}x${viewport.height}`);
+    assert.ok(await d.page.evaluate(() => document.getElementById('bCanvas').clientHeight) >= 118);
+    if (viewport.width === 1366) { await d.page.evaluate(() => document.activeElement.blur()); await d.page.keyboard.press('Escape'); } else await d.page.click('#bLeaveBtn');
+    await d.page.waitForFunction(() => !document.getElementById('huntPanel').hidden && document.getElementById('bigPanel').hidden);
+    await d.close();
+  }
+});
+
+ptest('big screen: a beacon on the air is still announced', async () => {
+  const d = await demoPage({ tab: null }); await d.open('setup'); await d.page.fill('#callsign', 'w1aw'); await d.page.click('#callsignBtn');
+  await d.open('transmit'); await d.page.waitForFunction(() => !document.getElementById('txArm').disabled); await d.page.check('#txArm'); await d.page.waitForFunction(() => !document.getElementById('foxBtn').disabled); await d.page.click('#foxBtn');
+  await d.page.waitForFunction(() => !document.getElementById('txBadge').hidden);
+  await d.open('hunt'); await d.page.click('#hBigBtn'); assert.ok(await d.page.locator('#bTx').isVisible()); assert.match(await d.text('bTx'), /TX · beacon on 146/);
+  await d.close();
+});
+
+ptest('first run: two choices, nothing greyed out; the simulation and a saved session start from it; disconnecting keeps your readings up', async () => {
+  const d = await demoPage({ tab: null });
+  await d.page.click('#hLiveBtn'); await d.page.waitForFunction(() => /^\d+$/.test(document.getElementById('hRssi').textContent));
+  await d.page.click('#hRecBtn'); await d.page.waitForTimeout(1500); await d.page.click('#hRecBtn'); await d.open('session');
+  const [dl] = await Promise.all([d.page.waitForEvent('download'), d.page.click('#recJsonBtn')]); const file = await dl.path();
+  await d.page.click('#modeHunt'); await d.page.click('#demoBtn'); assert.ok(await d.page.locator('#huntPanel').isVisible(), 'the trace is still there to look at');
+  await d.page.reload(); await d.page.waitForSelector('#startPanel:not([hidden])'); assert.ok(await d.page.locator('#huntPanel').isHidden()); assert.ok(await d.page.locator('#connectBtn').isHidden());
+  await d.page.click('#sStockBtn'); assert.ok(await d.page.locator('#fwInstallBtn').isVisible()); await d.page.click('#modeHunt');
+  const [chooser] = await Promise.all([d.page.waitForEvent('filechooser'), d.page.click('#sLoadBtn')]); await chooser.setFiles(file);
+  await d.page.waitForFunction(() => !document.getElementById('clipPlayBtn').disabled); assert.ok(await d.page.locator('#clipPlayBtn').isVisible(), 'the play controls are in front of you');
+  await d.close();
+});
+
+ptest('bench: tuning and RSSI on top, everything that matters above the fold, one view at a time, console folded', async () => {
+  const d = await demoPage({ viewport: { width: 1366, height: 768 } });
+  const box = async id => d.page.evaluate(x => { const r = document.getElementById(x).getBoundingClientRect(); return [r.top, r.bottom, r.left, r.right]; }, id);
+  for (const id of ['freq', 'liveBtn', 'rssiCanvas', 'scanCanvas', 'conToggle']) { const [t, b] = await box(id); assert.ok(t >= 0 && b <= 768, `${id} ${t}-${b}`); }
+  assert.ok(await d.page.locator('#log').isHidden()); assert.match(await d.text('conLast'), /./);
+  await d.page.click('[data-audio-view=cw]'); assert.ok(await d.page.locator('#cwText').isVisible()); assert.ok(await d.page.locator('#scanCanvas').isHidden());
+  assert.equal(await d.page.locator('.view-bar [aria-pressed=true]').count(), 1);
+  await d.page.click('#scanBtn'); assert.ok(await d.page.locator('#scanCanvas').isVisible(), 'a scan brings its view up');
+  await d.page.waitForFunction(() => document.getElementById('scanPeak').textContent !== '—', null, { timeout: 15000 });
+  await d.page.click('#conToggle'); assert.ok(await d.page.locator('#log').isVisible()); await d.page.reload(); await d.page.waitForSelector('#log'); assert.ok(await d.page.locator('#log').isVisible(), 'remembered open');
+  await d.close();
+});
+
+ptest('transmit: the checklist fills in order, and one button stops a held Morse message', async () => {
+  const d = await demoPage(); await d.page.click('#modeTx');
+  const done = () => d.page.evaluate(() => [...document.querySelectorAll('.steps li')].map(x => x.classList.contains('done')));
+  assert.deepEqual(await done(), [true, false, false, false]);
+  await d.page.click('#stepCallBtn'); assert.equal(await d.page.evaluate(() => document.activeElement.id), 'callsign'); await d.page.keyboard.type('w1aw'); await d.page.keyboard.press('Enter');
+  await d.page.waitForFunction(() => /W1AW stored/.test(document.getElementById('foxStatus').textContent)); await d.open('transmit'); assert.deepEqual(await done(), [true, true, false, false]);
+  await d.page.check('#txArm'); await d.page.waitForFunction(() => document.getElementById('txState').textContent === 'armed'); assert.deepEqual(await done(), [true, true, true, true]);
+  assert.ok(await d.page.locator('#txStopBtn').isHidden());
+  const b = await d.page.locator('#keyBtn').boundingBox(); await d.page.mouse.move(b.x + 5, b.y + 5); await d.page.mouse.down(); await d.page.waitForSelector('#txStopBtn:not([hidden])'); await d.page.mouse.up(); await d.page.waitForFunction(() => document.getElementById('txStopBtn').hidden);
+  await d.page.click('#foxBtn'); await d.page.click('#txStopBtn'); await d.page.waitForFunction(() => document.getElementById('txBadge').hidden);
+  await d.page.click('#txDisarmBtn'); await d.page.waitForFunction(() => document.getElementById('txState').textContent === 'disarmed'); assert.deepEqual(await done(), [true, true, false, false]);
+  await d.close();
+});
+
+ptest('setup: the role picks the build that is downloaded; the next fox does not inherit a callsign; typing survives a refresh', async () => {
+  const d = await demoPage(); await d.open('setup'); assert.ok(await d.page.locator('#roleTx').isChecked(), 'follows what is on the board');
+  const build = async () => { const [dl] = await Promise.all([d.page.waitForEvent('download'), d.page.click('#fwDownloadBtn')]); return /^TX_ENABLED = (\w+)$/m.exec(fs.readFileSync(await dl.path(), 'utf8'))[1]; };
+  assert.equal(await build(), 'True'); await d.page.check('#roleRx'); assert.equal(await d.text('fwInstallBtn'), 'Install the listening firmware'); assert.equal(await build(), 'False');
+  await d.page.fill('#callsign', 'w1'); await d.page.check('#sqWire'); await d.page.waitForTimeout(600); assert.equal(await d.page.inputValue('#callsign'), 'w1'); assert.ok(await d.page.locator('#roleRx').isChecked(), 'the choice stands');
+  await d.page.fill('#callsign', 'w1aw'); await d.page.click('#callsignBtn'); await d.page.waitForFunction(() => document.getElementById('callsign').value === 'W1AW');
+  await d.page.click('#demoBtn'); await d.page.waitForFunction(() => /Not connected/.test(document.getElementById('statusText').textContent)); assert.equal(await d.page.inputValue('#callsign'), ''); assert.equal(await d.page.inputValue('#bandSel'), 'auto');
+  await d.close();
+});
+
+ptest('hunt on a phone: Start, Seek and Rec stay under the thumb and cover nothing at the end of the page', async () => {
+  const d = await demoPage({ device: pw.devices['Pixel 7'], tab: null });
+  for (const y of [0, 99999]) { await d.page.evaluate(v => window.scrollTo(0, v), y); const r = await d.page.locator('#hLiveBtn').boundingBox(); const H = await d.page.evaluate(() => innerHeight); assert.ok(r.y > H - 90 && r.y + r.height <= H, `at ${y}: ${r.y} of ${H}`); }
+  const [foot, bar] = await d.page.evaluate(() => [document.querySelector('footer .fw').getBoundingClientRect().bottom, document.querySelector('.hunt-bar').getBoundingClientRect().top]); assert.ok(foot <= bar, `footer ${foot} under the bar ${bar}`);
+  await d.close();
 });
 
 // ---- the audio path, with Chromium's fake microphone playing our own encoders' output
@@ -344,7 +437,7 @@ ptest('audio: the CW decoder reads W1AW from the sound card and the SSTV decoder
   const ctx = await b2.newContext({ permissions: ['microphone'] }); const page = await ctx.newPage(); const errors = [];
   page.on('pageerror', e => errors.push(e.message)); page.on('console', m => { if (m.type() === 'error' && !/Failed to load resource/.test(m.text())) errors.push(m.text()); });   // full Chromium asks for a favicon
   try {
-    await page.goto(base + 'index.html'); await page.waitForSelector('#demoBtn'); await page.click('#demoBtn'); await page.waitForFunction(() => document.getElementById('statusText').textContent.includes('Simulated'));
+    await page.goto(base + 'index.html'); await page.click('#modeBench'); await page.click('#demoBtn'); await page.waitForFunction(() => document.getElementById('statusText').textContent.includes('Simulated'));
     const h = page.locator('section[data-section="audio"] h2 button'); if (await h.getAttribute('aria-expanded') !== 'true') await h.click();
     await page.check('#quietChk');
     await page.click('#audioBtn');
@@ -417,11 +510,11 @@ ptest('SSTV transmit: a picture keys the fox in line mode for the frame, Stop un
   assert.match(await d.text('sstvTxNote'), /Robot36.*about 3[5-9] s/);
   await d.page.click('#sstvSendBtn');
   await d.page.waitForFunction(() => /keyed/.test(document.getElementById('txState').textContent), null, { timeout: 5000 });
-  const log = await d.page.locator('#log').innerText();
+  const log = await d.page.locator('#log').textContent();
   assert.match(log, /> mic line/); assert.match(log, /> tx on 3[5-9](\.\d+)?/);
   await d.page.click('#sstvStopBtn');
-  await d.page.waitForFunction(() => document.getElementById('txState').textContent === 'armed', null, { timeout: 5000 }).catch(async () => { throw new Error('after stop: note=' + await d.text('sstvTxNote') + ' state=' + await d.text('txState') + ' log tail=' + (await d.page.locator('#log').innerText()).slice(-300)); });
-  assert.match(await d.page.locator('#log').innerText(), /> mic pwm/);
+  await d.page.waitForFunction(() => document.getElementById('txState').textContent === 'armed', null, { timeout: 5000 }).catch(async () => { throw new Error('after stop: note=' + await d.text('sstvTxNote') + ' state=' + await d.text('txState') + ' log tail=' + (await d.page.locator('#log').textContent()).slice(-300)); });
+  assert.match(await d.page.locator('#log').textContent(), /> mic pwm/);
   assert.equal(await d.text('sstvTxNote'), 'stopped');
   await d.close();
 });

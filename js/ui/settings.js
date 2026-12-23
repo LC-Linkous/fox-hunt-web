@@ -15,7 +15,8 @@ const DEFAULTS = {
   palette: DEFAULT_PALETTE,   // waterfall and heat-strip colours
   heatStrip: true,        // the strip under the RSSI plot
   attenDb: 0,             // attenuator in line, dB; bookkeeping only (see the Receiver section)
-  mode: 'bench',          // 'bench' | 'hunt' | 'tx' | 'setup' layout
+  mode: 'hunt',          // 'bench' | 'hunt' | 'tx' | 'setup' layout
+  consoleOpen: false,     // the console drawer on Bench and Transmit
   channels: [],           // the event's frequencies: [{ label, f }] (Setup page)
   seekChannels: false,    // autoseek steps the event channels rather than a scan range
   quieting: false,        // noise quieting from the audio path as a second carrier signal
@@ -27,8 +28,10 @@ const DEFAULTS = {
   manualHeading: 0,       // the heading slider, for devices without a compass
 };
 
-export const settings = { ...DEFAULTS };
+export const settings = { ...DEFAULTS, huntFirst: false };
 try { Object.assign(settings, JSON.parse(localStorage.getItem(KEY) || localStorage.getItem('fox-demo-web.settings') || '{}')); } catch {}   // the old key: the project's name before v0.5
+
+if (!settings.huntFirst) { settings.mode = 'hunt'; settings.huntFirst = true; }   // v0.16: Hunt is the first tab; a browser that remembered Bench sees it once
 
 export function save() { try { localStorage.setItem(KEY, JSON.stringify(settings)); } catch {} }
 

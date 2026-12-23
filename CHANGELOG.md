@@ -1,5 +1,46 @@
 # Changelog
 
+## v0.17.0 — first run, Bench, Transmit and Setup rebuilt
+
+Page only: firmware stays **0.6.2**. Everything the old layouts did is
+still there; it moved.
+
+- **First run.** With nothing connected, Hunt offers two choices: connect a
+  fox, or try the simulated one. Also a way to the installer for a stock
+  fox, and to a saved session (which opens with its play controls).
+  Disconnecting keeps the last readings on screen.
+- **Bench.** Frequency, presets, RSSI, max and Start are a strip on top; the
+  RSSI plot and one lower window fit a 1366×768 laptop without scrolling.
+  Channels, scan waterfall, board and the audio views share that window;
+  starting a scan or the audio brings its view up. Folded sidebar sections
+  show their state. The console folds to one line and remembers.
+- **Transmit.** A four-step checklist, the beacon, and the by-hand tools
+  folded. While anything is on the air: one red bar, one *Stop
+  transmitting* button that ends a held key, Morse, pulses, the beacon or a
+  picture and leaves the fox armed. The RSSI plot is gone from this tab,
+  since the receiver is paused while the fox transmits.
+- **Setup.** *What is this fox for?* Listening or Hiding picks the firmware
+  build. One module and one callsign field instead of two of each: applied
+  at once on a connected fox, or right after an install. A callsign is
+  cleared on disconnect so the next fox does not inherit it.
+- **Hunt on a phone**: Start, Seek and Rec stay at the bottom.
+
+## v0.16.0 — the big screen, Hunt first
+
+Page only: firmware stays **0.6.2**.
+
+- **Big screen** (Hunt → *Big screen*, or `B`): the RSSI across the whole
+  display for a table or a booth, named as RSSI, with its channel, its
+  0–255 scale, max, the labelled trace, the countdown and the decoded ID.
+  Fits 1024×768 to 1920×1080 without scrolling. The TX tag still shows.
+  A simulated or replayed fox is labelled as one.
+- **Warmer / colder** on it: this burst's peak RSSI against the last
+  burst's on the same channel. Nothing is claimed before two bursts.
+- **Hunt is the first tab** and the one the page opens on; a browser that
+  remembered Bench sees Hunt once, then its last tab as before. Keys 1 and
+  2 swapped to match. The Hunt layout itself is unchanged.
+- A link to `#firmwareSection` opens Setup at the installer.
+
 ## v0.15.3 — quality of life
 
 Page and tools only: firmware stays **0.6.2**, nothing to reflash.

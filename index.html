@@ -24,8 +24,8 @@
   <button class="btn primary" id="connectBtn">Connect to fox</button>
   <button class="btn" id="demoBtn" aria-pressed="false">Try without hardware</button>
   <div class="views mode-tabs" role="group" aria-label="Layout">
-    <button class="btn small" id="modeBench"  aria-pressed="true" title="Every section and window">Bench</button>
-    <button class="btn small" id="modeHunt"  aria-pressed="false" title="One column: readout, countdown, board. For a phone and a yagi.">Hunt</button>
+    <button class="btn small" id="modeHunt" aria-pressed="true" title="One column: RSSI, countdown, trace, bearing, board">Hunt</button>
+    <button class="btn small" id="modeBench" aria-pressed="false" title="Every section and window">Bench</button>
     <button class="btn small" id="modeTx" aria-pressed="false" title="Keying, Morse, the beacon, SSTV pictures. Needs the transmit build and a license.">Transmit</button>
     <button class="btn small" id="modeSetup" aria-pressed="false" title="Set once: the event's channels, this fox, this page, the firmware.">Setup</button>
   </div>
@@ -46,62 +46,27 @@
 </header>
 <p class="notice" id="noSerial" hidden>This browser can't open USB serial ports, so a fox can't be connected here. Serial works in <b>Chrome</b> or <b>Edge</b> on a laptop or desktop, and in <b>Chrome for Android</b> with a USB-OTG cable; it does not exist on iPhone or iPad. The audio decoders, session replay and the simulated fox work here. <a href="about.html">About → platforms</a>.</p>
 
+<section class="rx-strip" id="rxStrip" aria-label="Tuning">
+  <div><label for="freq">Frequency, MHz</label><div class="row"><input type="number" id="freq" value="146.565" min="134" max="480" step="0.0125"><button class="btn" id="tuneBtn" disabled>Tune</button></div></div>
+  <div class="pills" id="presets" role="group" aria-label="Fox frequencies"></div>
+  <div class="rx-live">
+    <span class="rd"><span class="lbl">RSSI</span> <span class="big dim" id="rssiNow">—</span></span>
+    <span class="rd"><span class="lbl">Max</span> <span class="big dim" id="rssiMax">—</span></span>
+    <button class="btn primary" id="liveBtn" disabled aria-pressed="false">Start receiver</button>
+  </div>
+</section>
+
 <div class="app">
   <!-- ================================================================ sidebar -->
   <aside class="sidebar" id="sidebar" aria-label="Controls">
 
-    <section data-section="receiver">
-      <h2><button type="button" aria-expanded="true">Receiver</button></h2>
-      <div class="body">
-        <div class="field"><label for="freq">Frequency</label>
-          <div class="row"><input type="number" id="freq" value="146.565" min="134" max="480" step="0.0125"><span class="suffix">MHz</span><button class="btn small primary" id="tuneBtn" disabled>Tune</button></div>
-          <p class="hint" id="bandHint">Tunable range appears once a fox is connected.</p></div>
-        <div class="field"><span class="label">Fox frequencies</span><div class="pills" id="presets"></div></div>
-        <div class="two-col">
-          <div class="field"><label for="bwSel">Bandwidth</label><select id="bwSel" style="width:100%" disabled><option value="0">12.5 kHz</option><option value="1" selected>25 kHz</option></select></div>
-          <div class="field"><label for="sqSel">Squelch</label><select id="sqSel" style="width:100%" disabled><option>0</option><option>1</option><option>2</option><option selected>3</option><option>4</option><option>5</option><option>6</option><option>7</option><option>8</option></select></div>
-        </div>
-        <div class="field"><label for="volSel">Audio level (AF_OUT)</label><select id="volSel" style="width:100%" disabled><option>1</option><option>2</option><option>3</option><option>4</option><option selected>5</option><option>6</option><option>7</option><option>8</option></select>
-          <p class="hint">The SA868's own volume setting. It only matters once a wire is on the module's AF_OUT pad.</p></div>
-        <div class="field"><label for="attenSel">Attenuator in line</label>
-          <div class="row"><select id="attenSel" style="width:100%"><option value="0">none</option><option value="3">3 dB</option><option value="6">6 dB</option><option value="10">10 dB</option><option value="20">20 dB</option><option value="30">30 dB</option><option value="40">40 dB</option><option value="custom">custom…</option></select><input type="number" id="attenCustom" value="0" min="0" max="120" step="1" style="max-width:80px" hidden><span class="suffix">dB</span></div>
-          <p class="hint">Bookkeeping, not a correction: the RSSI byte is logged as read, the attenuation goes in its own column, and a change marks the plot. Switch it in when the byte pins near 255 close to a fox.</p></div>
-        <div class="stack" style="margin-top:12px">
-          <button class="btn primary block" id="liveBtn" disabled aria-pressed="false">Start receiver</button>
-        </div>
-        <div class="readout">
-          <div class="tile"><div class="lbl">RSSI now</div><div class="big dim" id="rssiNow">—</div></div>
-          <div class="tile"><div class="lbl">Max since start</div><div class="big dim" id="rssiMax">—</div></div>
-        </div>
-        <div class="tools"><button class="btn small" id="maxResetBtn" disabled>Reset max</button><button class="btn small" id="oneBtn" disabled title="One rssi reading">Read once</button></div>
-        <dl class="kv">
-          <dt>Tuned</dt><dd id="tunedNow">—</dd>
-          <dt>Rate</dt><dd id="rateNow">—</dd>
-          <dt>Fox cycle</dt><dd id="cycleNow">—</dd>
-          <dt>Next burst</dt><dd id="cycleNext">—</dd>
-        </dl>
-        <div class="tools"><button class="btn small" id="pinBtn" disabled title="Put the tuned frequency on the hunt board">Pin to board</button></div>
-      </div>
-    </section>
-    <section data-section="sqtest">
-      <h2><button type="button" aria-expanded="false">Squelch timing</button></h2>
-      <div class="body">
-        <p class="hint" style="margin:0 0 6px">How fast this fox's squelch follows a keyed carrier — the number that sets the Morse speed a carrier-keyed fox can use. On the <b>other</b> fox (Transmit tab), send <em>Squelch test pulses</em>; here, read the edges the SQ wire saw and compare them to the pattern.</p>
-        <div class="two-col">
-          <div class="field"><label for="sqtOn">Pulse on (ms)</label><input type="number" id="sqtOn" value="200" min="20" max="60000" step="10" style="width:100%"></div>
-          <div class="field"><label for="sqtOff">Pulse off (ms)</label><input type="number" id="sqtOff" value="200" min="20" max="60000" step="10" style="width:100%"></div>
-        </div>
-        <div class="tools"><button class="btn small" id="sqtClearBtn" disabled>Clear edges</button><button class="btn small" id="sqtReadBtn" disabled>Read edges</button></div>
-        <pre class="small" id="sqtOut" style="white-space:pre-wrap;margin:6px 0 0"></pre>
-      </div>
-    </section>
     <section data-section="scan">
-      <h2><button type="button" aria-expanded="false">Scan &amp; seek</button></h2>
+      <h2><button type="button" aria-expanded="false">Scan and seek<span class="sum" id="sumScan"></span></button></h2>
       <div class="body">
         <p class="hint" style="margin:0 0 8px">Steps the receiver across a channel list and reads RSSI on each. Click a bar to tune there. About 150 ms per channel; 128 channels at most.</p>
         <div class="two-col">
-          <div class="field"><label for="scanStart">Start</label><div class="row"><input type="number" id="scanStart" value="146.400" step="0.0125"><span class="suffix">MHz</span></div></div>
-          <div class="field"><label for="scanStop">Stop</label><div class="row"><input type="number" id="scanStop" value="146.700" step="0.0125"><span class="suffix">MHz</span></div></div>
+          <div class="field"><label for="scanStart">Start, MHz</label><input type="number" id="scanStart" value="146.400" step="0.0125" style="width:100%"></div>
+          <div class="field"><label for="scanStop">Stop, MHz</label><input type="number" id="scanStop" value="146.700" step="0.0125" style="width:100%"></div>
         </div>
         <div class="field"><label for="scanStep">Step</label><select id="scanStep" style="width:100%"><option value="12.5" selected>12.5 kHz</option><option value="25">25 kHz</option><option value="50">50 kHz</option><option value="100">100 kHz</option></select>
           <p class="hint" id="scanCount">25 channels, about 4 s</p></div>
@@ -128,8 +93,30 @@
         <div class="tools"><button class="btn small" id="seekSkipBtn" disabled title="Move on now">Skip</button><button class="btn small" id="seekLockBtn" disabled aria-pressed="false" title="Stay on this channel until unlocked">Lock</button><span class="hint" id="seekStatus" style="align-self:center"></span></div>
       </div>
     </section>
+    <section data-section="receiver">
+      <h2><button type="button" aria-expanded="false">Receiver settings<span class="sum" id="sumRx"></span></button></h2>
+      <div class="body">
+        <p class="hint" id="bandHint" style="margin-top:0">Tunable range appears once a fox is connected.</p>
+        <div class="two-col">
+          <div class="field"><label for="bwSel">Bandwidth</label><select id="bwSel" style="width:100%" disabled><option value="0">12.5 kHz</option><option value="1" selected>25 kHz</option></select></div>
+          <div class="field"><label for="sqSel">Squelch</label><select id="sqSel" style="width:100%" disabled><option>0</option><option>1</option><option>2</option><option selected>3</option><option>4</option><option>5</option><option>6</option><option>7</option><option>8</option></select></div>
+        </div>
+        <div class="field"><label for="volSel">Audio level (AF_OUT)</label><select id="volSel" style="width:100%" disabled><option>1</option><option>2</option><option>3</option><option>4</option><option selected>5</option><option>6</option><option>7</option><option>8</option></select>
+          <p class="hint">Only matters once a wire is on the module's AF_OUT pad.</p></div>
+        <div class="field"><label for="attenSel">Attenuator in line</label>
+          <div class="row"><select id="attenSel" style="width:100%"><option value="0">none</option><option value="3">3 dB</option><option value="6">6 dB</option><option value="10">10 dB</option><option value="20">20 dB</option><option value="30">30 dB</option><option value="40">40 dB</option><option value="custom">custom…</option></select><input type="number" id="attenCustom" value="0" min="0" max="120" step="1" style="max-width:80px" hidden><span class="suffix">dB</span></div>
+          <p class="hint">Bookkeeping, not a correction: the RSSI byte is logged as read, the attenuation goes in its own column, and a change marks the plot. Switch it in when the byte pins near 255 close to a fox.</p></div>
+        <dl class="kv">
+          <dt>Tuned</dt><dd id="tunedNow">—</dd>
+          <dt>Rate</dt><dd id="rateNow">—</dd>
+          <dt>Fox cycle</dt><dd id="cycleNow">—</dd>
+          <dt>Next burst</dt><dd id="cycleNext">—</dd>
+        </dl>
+        <div class="tools" style="margin-top:8px"><button class="btn small" id="maxResetBtn" disabled>Reset max</button><button class="btn small" id="oneBtn" disabled title="One rssi reading">Read once</button><button class="btn small" id="pinBtn" disabled title="Put the tuned frequency on the hunt board">Pin to board</button></div>
+      </div>
+    </section>
     <section data-section="audio">
-      <h2><button type="button" aria-expanded="false">Audio</button></h2>
+      <h2><button type="button" aria-expanded="false">Audio and decoders<span class="sum" id="sumAudio"></span></button></h2>
       <div class="body">
         <p class="hint" id="audioSource" style="margin:0 0 6px"></p>
         <div class="field"><label for="audioDev">Input</label><div class="row"><select id="audioDev" style="width:100%"><option value="">Default input</option></select><button class="btn small" id="audioRefresh" title="Re-list inputs (labels appear after the first permission)">↻</button></div></div>
@@ -171,7 +158,7 @@
       </div>
     </section>
     <section data-section="session">
-      <h2><button type="button" aria-expanded="false">Session</button></h2>
+      <h2><button type="button" aria-expanded="false">Record and replay<span class="sum" id="sumSess"></span></button></h2>
       <div class="body">
         <span class="label group">Recording</span>
         <p class="hint" style="margin:0 0 8px">While recording, every reading and every scan is kept with a timestamp.</p>
@@ -207,48 +194,70 @@
         </div>
       </div>
     </section>
+    <section data-section="sqtest">
+      <h2><button type="button" aria-expanded="false">Squelch timing<span class="sum" id="sumSq"></span></button></h2>
+      <div class="body">
+        <p class="hint" style="margin:0 0 6px">How fast this fox's squelch follows a keyed carrier — the number that sets the Morse speed a carrier-keyed fox can use. On the <b>other</b> fox (Transmit tab), send <em>Squelch test pulses</em>; here, read the edges the SQ wire saw and compare them to the pattern.</p>
+        <div class="two-col">
+          <div class="field"><label for="sqtOn">Pulse on (ms)</label><input type="number" id="sqtOn" value="200" min="20" max="60000" step="10" style="width:100%"></div>
+          <div class="field"><label for="sqtOff">Pulse off (ms)</label><input type="number" id="sqtOff" value="200" min="20" max="60000" step="10" style="width:100%"></div>
+        </div>
+        <div class="tools"><button class="btn small" id="sqtClearBtn" disabled>Clear edges</button><button class="btn small" id="sqtReadBtn" disabled>Read edges</button></div>
+        <pre class="small" id="sqtOut" style="white-space:pre-wrap;margin:6px 0 0"></pre>
+      </div>
+    </section>
   </aside>
   <div class="sidebar-handle" id="sidebarHandle" title="Drag to resize the sidebar"></div>
 
   <!-- ================================================================ main -->
   <main class="main">
     <section class="txpanel" id="txPanel" hidden aria-label="Transmit">
-      <div class="tx-strip" id="txStrip"><span class="tx-light" id="txLight"></span><span id="txStripText">not connected</span></div>
-      <p class="hint" style="margin:0">Nothing here keys until a callsign is stored (Setup) and the session is armed. Every key-down has a deadline the board enforces itself. A license is required. The simulated fox follows exactly the same rules.</p>
-      <div class="setup-grid">
+      <div class="tx-strip" id="txStrip" role="status"><span class="tx-light" id="txLight"></span><span id="txStripText">not connected</span><button class="btn" id="txStopBtn" hidden>Stop transmitting</button></div>
+      <p class="hint err" id="txStatus" style="margin:0"></p>
+      <div class="tx-grid">
         <div class="setup-card" id="txCardThis">
-          <h2>This fox</h2>
-        <p class="hint" id="txDisabledNote">This fox is running the receive-only build, so nothing here can key it. To transmit, install the firmware again from the <a href="#firmwareSection">Firmware</a> section with <em>Transmit commands</em> ticked. The board still boots in receive and refuses to key until a callsign is stored and this section is armed. A license is required.</p>
-        <div id="txControls" hidden>
-          <label class="field" style="display:flex;gap:8px;align-items:flex-start"><input type="checkbox" id="txArm" style="margin-top:3px"><span>I hold an amateur radio license, the callsign below is mine or my event's, and an antenna or dummy load is on the RF port. <span class="hint">Sends <code>tx arm</code>; arming lasts until disconnect or reboot.</span></span></label>
-          <dl class="kv"><dt>Callsign</dt><dd id="txCallsign">—</dd><dt>State</dt><dd id="txState">—</dd></dl>
-          <div class="two-col">
-            <div class="field"><label for="txPower">Power</label><select id="txPower" style="width:100%" disabled><option value="low">low (~25 dBm)</option><option value="high">high (~2 W)</option></select></div>
-            <div class="field"><label for="txWpm">Morse WPM</label><input type="number" id="txWpm" value="12" min="5" max="35" step="1" style="width:100%" disabled></div>
+          <h2>Before you key</h2>
+          <ol class="steps">
+            <li id="stepFw"><span class="n">1</span><div><b>Transmit firmware</b><span class="hint" id="stepFwText">Connect a fox first.</span><button class="btn small" id="stepFwBtn" hidden>Install it in Setup</button></div></li>
+            <li id="stepCall"><span class="n">2</span><div><b>Callsign</b><span class="hint" id="txCallsign">—</span><button class="btn small" id="stepCallBtn" hidden>Store one in Setup</button></div></li>
+            <li id="stepArm"><span class="n">3</span><div><b>License and antenna</b><label class="row check"><input type="checkbox" id="txArm" disabled> <span>I hold an amateur radio license, the callsign is mine or my event's, and an antenna or dummy load is on the RF port. Ticking this arms the fox.</span></label></div></li>
+            <li id="stepArmed"><span class="n">4</span><div><b>State: <span id="txState">—</span></b><span class="hint">Arming lasts until you disarm, disconnect or the board reboots. Every key-down also has a time limit the board enforces itself.</span><button class="btn small" id="txDisarmBtn" hidden>Disarm</button></div></li>
+          </ol>
+        </div>
+        <div class="setup-card tx-only">
+          <h2>Be the fox</h2>
+          <p class="hint">Sends <code>&lt;callsign&gt; &lt;message&gt;</code> in Morse, waits, repeats. The board runs it; the page only starts and stops it. This fox's receiver pauses meanwhile.</p>
+          <div class="tx-fields">
+            <div class="field"><label for="foxMsg">Message</label><input type="text" id="foxMsg" value="FOX" maxlength="40" style="text-transform:uppercase" disabled></div>
+            <div class="field"><label for="txWpm">Speed, WPM</label><input type="number" id="txWpm" value="12" min="5" max="35" step="1" disabled></div>
+            <div class="field"><label for="foxDelay">Wait, seconds</label><input type="number" id="foxDelay" value="30" min="5" max="600" step="5" disabled></div>
+            <div class="field"><label for="txPower">Power</label><select id="txPower" disabled><option value="low">low (~25 dBm)</option><option value="high">high (~2 W)</option></select></div>
           </div>
-          <span class="label group">Key</span>
-          <div class="tools">
-            <button class="btn" id="keyBtn" disabled title="Hold to key the carrier (tx on 10 / tx off). The firmware unkeys at 10 s on its own.">Hold to key</button>
-            <button class="btn small" id="toneBtn" disabled title="tone 800 500: one half-second tone">Test tone</button>
-            <span class="hint" id="keyTimer" style="align-self:center"></span>
-          </div>
-          <span class="label group">Morse</span>
-          <div class="row"><input type="text" id="morseText" placeholder="N0CALL FOX" maxlength="64" style="text-transform:uppercase" disabled><button class="btn small" id="morseBtn" disabled>Send</button></div>
-          <p class="hint" id="morseEst">Air time appears as you type. Nothing is prepended: put your callsign in the text.</p>
-          <span class="label group">Fox beacon</span>
-          <p class="hint" style="margin:0 0 6px">Each cycle sends <code>&lt;callsign&gt; &lt;message&gt;</code> in Morse, then waits. Runs on the board; the page only starts and stops it. The receiver and scan pause while it runs.</p>
-          <div class="field"><label for="foxMsg">Message</label><input type="text" id="foxMsg" value="FOX" maxlength="40" style="text-transform:uppercase;width:100%" disabled></div>
-          <div class="field"><label for="foxDelay">Seconds between cycles</label><input type="number" id="foxDelay" value="30" min="5" max="600" step="5" style="width:100%" disabled></div>
-          <div class="stack"><button class="btn primary block" id="foxBtn" disabled aria-pressed="false">Start beacon</button></div>
+          <div class="field"><label for="txKeying">Morse as</label><select id="txKeying" style="width:100%" disabled>
+            <option value="tone">Tone, for people listening</option>
+            <option value="carrier">Carrier, for a fox to decode from its SQ wire</option>
+            <option value="both">Both</option></select>
+            <p class="hint">Kept on the board. Before trusting a speed in the carrier modes, measure the other fox's squelch with the test pulses.</p></div>
+          <div class="tools"><button class="btn primary" id="foxBtn" disabled aria-pressed="false">Start beacon</button><button class="btn" id="demoPresetBtn" disabled title="800 Hz, 12 wpm, '&lt;callsign&gt; FOX' every 20 s: the climb and the countdown show within a minute">Demo preset</button></div>
           <dl class="kv"><dt>Beacon</dt><dd id="foxStatusLine">stopped</dd></dl>
-          <div class="field"><label for="txKeying">How Morse goes on the air</label><select id="txKeying" style="width:100%" disabled>
-            <option value="tone">tone — carrier held, a tone keys the elements</option>
-            <option value="carrier">carrier — PTT keyed per element, no tone (the RX fox decodes it from its SQ wire)</option>
-            <option value="both">both — PTT per element with the tone on (handhelds hear beeps, the SQ wire sees edges)</option></select>
-            <p class="hint">Kept on the board. Carrier modes need the SA868's squelch on the receiving side to follow the keying: measure it with the squelch test below before trusting a speed.</p></div>
-          <div class="tools"><button class="btn small" id="demoPresetBtn" disabled title="800 Hz, 12 wpm, '&lt;callsign&gt; FOX' every 20 s: the climb and the countdown show within a minute">Demo preset</button>
-            <button class="btn small" id="keytestBtn" disabled title="keytest 10 200 200: ten bare-carrier pulses for timing the other fox's squelch">Squelch test pulses</button></div>
-          <p class="hint" id="keytestNote"></p>
+        </div>
+        <div class="tx-only tx-tools">
+          <h2>By hand</h2>
+          <details class="tool"><summary>Hold to key<span class="sum">10 s limit</span></summary><div class="body">
+            <div class="tools"><button class="btn" id="keyBtn" disabled title="Hold to key the carrier (tx on 10 / tx off). The firmware unkeys at 10 s on its own.">Hold to key</button><span class="hint" id="keyTimer" style="align-self:center"></span></div>
+          </div></details>
+          <details class="tool"><summary>Test tone<span class="sum">half a second</span></summary><div class="body">
+            <div class="tools"><button class="btn" id="toneBtn" disabled title="tone 800 500: one half-second tone">Test tone</button></div>
+          </div></details>
+          <details class="tool"><summary>Send Morse<span class="sum">one message</span></summary><div class="body">
+            <div class="row"><input type="text" id="morseText" aria-label="Morse text" placeholder="N0CALL FOX" maxlength="64" style="text-transform:uppercase" disabled><button class="btn" id="morseBtn" disabled>Send</button></div>
+            <p class="hint" id="morseEst">Air time appears as you type. Nothing is prepended: put your callsign in the text.</p>
+          </div></details>
+          <details class="tool"><summary>Squelch test pulses<span class="sum">for the other fox</span></summary><div class="body">
+            <div class="tools"><button class="btn" id="keytestBtn" disabled title="keytest 10 200 200: ten bare-carrier pulses for timing the other fox&#39;s squelch">Send ten pulses</button></div>
+            <p class="hint" id="keytestNote"></p>
+          </div></details>
+          <details class="tool"><summary>Send a picture<span class="sum">SSTV</span></summary><div class="body">
           <div id="sstvTxBlock">
           <span class="label group">Send a picture (SSTV)</span>
           <p class="hint" style="margin:0 0 6px">This page plays the SSTV tones out of a sound card wired to the SA868's <code>MIC_IN</code> pad (pin 18); the fox is told <code>mic line</code> so its own tone pin floats, then keyed for the frame. Firmware 0.5.0+. <em>Preview tones</em> plays without keying, for checking the wiring or feeding the decoder.</p>
@@ -266,18 +275,61 @@
           <div class="fw-progress" id="sstvTxProgress" hidden><div class="bar"><div class="fill" id="sstvTxFill"></div></div></div>
           <p class="hint" id="sstvTxNote"></p>
           </div>
-          <p class="hint" id="sstvTxOff" hidden>SSTV transmit needs a sound card wired to MIC_IN: tick it under Setup → Wires on this fox once it is.</p>
-        </div>
-        <p class="hint" id="txStatus"></p>
+          <p class="hint" id="sstvTxOff" hidden>SSTV transmit needs a sound card wired to MIC_IN: tick it under Setup → Wires once it is.</p>
+          </div></details>
         </div>
       </div>
     </section>
     <section class="setup" id="setupPanel" hidden aria-label="Setup">
-      <p class="hint" style="margin:0">Things set once and then left alone. Everything here is remembered — the fox's own settings on the board, the rest in this browser.</p>
-      <div class="setup-grid">
-        <div class="setup-card">
+      <nav class="setup-nav" aria-label="Setup sections"><a href="#firmwareSection">This fox</a><a href="#setupChannels">Event channels</a><a href="#setupWires">Wires</a><a href="#setupPage">This page</a></nav>
+      <div class="setup-main">
+        <div class="setup-card" id="firmwareSection">
+          <h2>What is this fox for?</h2>
+          <div class="roles" role="radiogroup" aria-label="What this fox is for">
+            <label class="role"><input type="radio" name="role" id="roleRx" value="rx" checked><span><b>Listening</b><span class="hint">Receives only. It cannot transmit. No license needed.</span></span></label>
+            <label class="role"><input type="radio" name="role" id="roleTx" value="tx"><span><b>Hiding</b><span class="hint">Can transmit once armed. Needs a license and a callsign. It can listen too.</span></span></label>
+          </div>
+          <div class="tx-fields">
+            <div class="field"><label for="bandSel">Radio module fitted</label><select id="bandSel" aria-label="SA868 band fitted" title="Which SA868 is on the board. Sent to the fox once and kept in its NVM.">
+      <option value="auto">From the fox</option>
+      <option value="vhf">SA868 VHF (2 m)</option>
+      <option value="uhf">SA868 UHF (70 cm)</option>
+      <option value="dual">SA868 dual-band</option>
+    </select></div>
+            <div class="field"><label for="callsign">Callsign, needed only for hiding</label>
+              <div class="row"><input type="text" id="callsign" placeholder="N0CALL" maxlength="16" style="text-transform:uppercase"><button class="btn" id="callsignBtn" disabled>Save</button></div></div>
+          </div>
+          <p class="hint">Both are kept on the board and survive reboots. On a connected fox they take effect right away; otherwise they are stored right after the install.</p>
+          <p class="hint" id="foxStatus"></p>
+          <div class="tools" style="margin-top:12px">
+            <button class="btn primary" id="fwInstallBtn">Install the listening firmware</button>
+            <button class="btn" id="fwDownloadBtn">Download code.py</button>
+            <span class="hint" id="fwBoardText" style="align-self:center">Connect a fox to see what is on it.</span>
+          </div>
+          <div class="fw-progress" id="fwProgress" hidden><div class="bar"><div class="fill" id="fwFill"></div></div><span class="hint" id="fwNote"></span></div>
+          <p class="hint" id="fwStatus"></p>
+          <p class="hint">This page installs <span id="fwVersionText">firmware —</span>. Every fox is assumed to be running CircuitPython already; the stock DC34 fox is.</p>
+          <details class="fw-steps"><summary>What this fox reports</summary>
+            <dl class="kv">
+              <dt>Firmware</dt><dd id="fwVersion">—</dd>
+              <dt>Module</dt><dd id="fwModule">—</dd>
+              <dt>SA868 says</dt><dd id="fwModuleVersion">—</dd>
+              <dt>RSSI command</dt><dd id="fwRssiCmd">—</dd>
+              <dt>NVM</dt><dd id="fwNvm">—</dd>
+            </dl></details>
+      <details class="fw-steps"><summary>What "Install" does, and doing it by hand</summary>
+        <ol>
+          <li>Opens the fox's serial port (Chrome or Edge; the chooser lists USB devices). If the fox is already connected to this page, that connection is used.</li>
+          <li>Interrupts whatever <code>code.py</code> is running (Ctrl+C), enters CircuitPython's raw REPL, writes the new file as <code>code.py.new</code>, then renames it over <code>code.py</code> — so a failed transfer leaves the old firmware in place.</li>
+          <li>Soft-reboots the board and waits for the new firmware's <code>ch&gt;</code> prompt, then applies the band and callsign above.</li>
+        </ol>
+        <p>By hand instead: download <code>code.py</code>, open it in Thonny with the interpreter set to <em>CircuitPython (generic)</em> on the fox's port, <em>File → Save As → CircuitPython device</em> as exactly <code>code.py</code>, Ctrl+D. Then disconnect Thonny — it holds the port — and connect here. A board that has never had CircuitPython flashed needs that first: <a href="https://github.com/HamRadioVillage/dc34fox#step-1--flash-circuitpython">dc34fox, step 1</a>.</p>
+        <p>Going back to the stock beacon: install <code>dc34fox</code>'s <code>code.py</code> the same way (Thonny), or any <code>code.py</code> through this page's console is out of scope — this installer only writes this project's firmware.</p>
+      </details>
+        </div>
+        <div class="setup-card" id="setupChannels">
           <h2>Event channels</h2>
-          <p class="hint">The frequencies the foxes use at this event. They become the Receiver presets, the scan presets, the autoseek list and a one-click set of hunt-board pins. Edit any time; a hunt rarely knows them all beforehand.</p>
+          <p class="hint">The frequencies the foxes use at this event. They become the buttons on Hunt and Bench and the list Seek steps through. Edit any time.</p>
           <table class="markers chans" id="chanTable"><thead><tr><th>Label</th><th>MHz</th><th></th></tr></thead><tbody id="chanBody"></tbody></table>
           <div class="row" style="margin-top:6px"><input type="text" id="chanLabel" value="Fox 1" maxlength="24" aria-label="Label" style="width:40%"><input type="number" id="chanFreq" step="0.0125" value="146.5650" aria-label="MHz" style="width:40%"><button class="btn small" id="chanAddBtn">Add</button></div>
           <div class="tools" style="margin-top:8px">
@@ -289,29 +341,9 @@
           </div>
           <p class="hint" id="chanNote"></p>
         </div>
-        <div class="setup-card">
-          <h2>This fox</h2>
-          <div class="field"><label for="bandSel">SA868 module fitted</label>
-    <select id="bandSel" aria-label="SA868 band fitted" title="Which SA868 is on the board. Sent to the fox once and kept in its NVM.">
-      <option value="auto">From the fox</option>
-      <option value="vhf">SA868 VHF (2 m)</option>
-      <option value="uhf">SA868 UHF (70 cm)</option>
-      <option value="dual">SA868 dual-band</option>
-    </select>
-              <p class="hint">Which SA868 is on this fox: VHF, UHF or dual-band. Sent to the fox once and kept in its NVM; the tunable range follows it.</p></div>
-        <p class="hint" style="margin:0 0 8px">Settings kept on the board, in the ESP32's NVM. They survive reboots and re-saving <code>code.py</code>.</p>
-        <dl class="kv">
-          <dt>Firmware</dt><dd id="fwVersion">—</dd>
-          <dt>Module</dt><dd id="fwModule">—</dd>
-          <dt>SA868 says</dt><dd id="fwModuleVersion">—</dd>
-          <dt>RSSI command</dt><dd id="fwRssiCmd">—</dd>
-          <dt>NVM</dt><dd id="fwNvm">—</dd>
-        </dl>
-        <div class="field" style="margin-top:10px"><label for="callsign">Callsign</label>
-          <div class="row"><input type="text" id="callsign" placeholder="N0CALL" maxlength="16" style="text-transform:uppercase" disabled><button class="btn small" id="callsignBtn" disabled>Save</button></div>
-          <p class="hint">Kept on the board. The transmit-capable firmware refuses to key while this is <code>N0CALL</code>; the receive-only build just stores it.</p></div>
-        <span class="label group" style="margin-top:14px">Wires on this fox</span>
-        <p class="hint">A stock fox has none of these and everything over USB still works. Tick what has been soldered (see <a href="pins.html">Pins</a>); the page shows the matching features and hides the rest.</p>
+        <div class="setup-card" id="setupWires">
+          <h2>Wires you have soldered</h2>
+          <p class="hint">A stock fox has none, and everything over USB still works. Tick what is there (see <a href="pins.html">Pins</a>); the page shows the matching features.</p>
         <div class="field" style="margin-top:10px"><label class="row check"><input type="checkbox" id="sqWire" disabled> <span>SQ wire soldered to D2 <span class="sq-dot" id="sqDot" title="carrier detect"></span> <span id="sqLevel" class="dim"></span></span></label>
           <p class="hint">Only tick this once a wire joins the SA868's SQ pad (module pin 1) to the XIAO's D2. The firmware then times carrier edges itself (<code>events</code>), and the cycle countdown comes from those instead of RSSI thresholds. Kept on the board.</p></div>
         <div class="field"><label class="row check"><input type="checkbox" id="wireAudioIn"> <span>AF_OUT (pin 3) → a sound card's input</span></label>
@@ -320,9 +352,8 @@
           <p class="hint">What the transmitting fox sends, if you know it. Decoded text is then shown against it with the matching characters highlighted — an accuracy meter for the bench. Leave empty in the field.</p></div>
         <div class="field"><label class="row check"><input type="checkbox" id="wireAudioOut"> <span>A sound card's output → MIC_IN (pin 18)</span></label>
           <p class="hint">Needed only to send SSTV pictures from the page (transmit build). Shows the <em>Send a picture</em> block under Transmit.</p></div>
-        <p class="hint" id="foxStatus"></p>
         </div>
-        <div class="setup-card">
+        <div class="setup-card" id="setupPage">
           <h2>This page</h2>
         <form id="settingsForm">
           <div class="field"><span class="label">Theme</span>
@@ -344,7 +375,31 @@
         </form>
         </div>
       </div>
-      <p class="hint">The firmware installer is below, and the <a href="pins.html">pins page</a> shows where the two optional wires go.</p>
+    </section>
+    <section class="start" id="startPanel" hidden aria-label="Start">
+      <h2 class="start-title">Find a hidden transmitter by watching a number climb</h2>
+      <p class="start-lead">One fox transmits. Another, plugged into this computer, listens and shows its RSSI.</p>
+      <div class="start-cards">
+        <div class="setup-card"><h3>I have a fox</h3><p>Plug it in over USB, then choose it from the list the browser shows.</p>
+          <button class="btn primary block" id="sConnectBtn">Connect to fox</button>
+          <button class="btn link" id="sStockBtn">It still runs the stock firmware</button></div>
+        <div class="setup-card"><h3>Just show me</h3><p>A simulated fox behaves like a real one. Nothing is transmitted.</p>
+          <button class="btn block" id="sDemoBtn">Try without hardware</button>
+          <button class="btn link" id="sLoadBtn">Open a saved session</button></div>
+      </div>
+      <p class="hint" id="sNote">Connecting needs Chrome or Edge on a laptop. The simulation works in any browser. Listening needs no license.</p>
+    </section>
+    <section class="big" id="bigPanel" hidden aria-label="Big screen">
+      <div class="big-top"><h2 id="bLine">Press Start receiver</h2><span class="badge tx" id="bTx" hidden></span><button class="btn" id="bLiveBtn">Start receiver</button><button class="btn" id="bLeaveBtn">Leave big screen</button></div>
+      <div class="big-main">
+        <div class="big-rssi"><div class="lbl">RSSI <span id="bFreq"></span></div><div class="num" id="bRssi">—</div><div class="sub" id="bSub"></div></div>
+        <div class="big-side">
+          <div><div class="lbl">Compared with the last burst</div><div class="word" id="bWord">—</div><div class="sub" id="bDelta"></div></div>
+          <div><div class="lbl">Next burst</div><div class="next" id="bNext">—</div></div>
+          <div id="bIdBox" hidden><div class="lbl">ID</div><div class="next" id="bId"></div></div>
+        </div>
+      </div>
+      <div class="chart-wrap"><canvas id="bCanvas"></canvas></div>
     </section>
     <section class="hunt" id="huntPanel" hidden aria-label="Hunt">
       <div class="hunt-guide" id="hGuide"><span class="step" id="hGuideStep">1</span><span id="hGuideText">Connect a fox, then Start receiver on the fox's channel — or Seek to find it.</span><button class="btn small" id="hHelpBtn" aria-expanded="false" title="How a hunt goes">?</button></div>
@@ -364,13 +419,12 @@
         <div class="hunt-tile"><div class="lbl">Next burst</div><div class="huge" id="hCountdown">—</div><div class="sub" id="hCycle">listen on a channel to learn the fox's cycle</div></div>
       </div>
       <div class="hunt-actions">
-        <button class="btn primary" id="hLiveBtn" disabled aria-pressed="false">Start receiver</button>
-        <button class="btn" id="hSeekBtn" disabled aria-pressed="false">Seek</button>
+        <div class="hunt-bar"><button class="btn primary" id="hLiveBtn" disabled aria-pressed="false">Start receiver</button><button class="btn" id="hSeekBtn" disabled aria-pressed="false">Seek</button><button class="btn" id="hRecBtn" aria-pressed="false" title="Record readings and scans (Session)">Rec</button></div>
         <button class="btn" id="hSkipBtn" disabled>Skip</button>
         <button class="btn" id="hLockBtn" disabled aria-pressed="false">Lock</button>
         <button class="btn" id="hPinBtn" disabled>Pin</button>
-        <button class="btn" id="hRecBtn" aria-pressed="false" title="Record readings and scans (Session)">Rec</button>
         <select id="hAtten" aria-label="Attenuator in line" title="Attenuator in line (bookkeeping)"><option value="0">no atten</option><option value="3">3 dB</option><option value="6">6 dB</option><option value="10">10 dB</option><option value="20">20 dB</option><option value="30">30 dB</option><option value="40">40 dB</option></select>
+        <button class="btn" id="hBigBtn" title="RSSI across the whole screen, for a table or a booth (B)">Big screen</button>
       </div>
       <p class="hint" id="hActionsHelp"><b>Start receiver</b> listens on the tuned channel · <b>Seek</b> steps the channels and stops on a signal · <b>Skip</b> moves on · <b>Lock</b> stays put · <b>Pin</b> puts this channel on the board · the attenuator is bookkeeping for what's in the coax.</p>
       <p class="hint" id="hStatus"></p>
@@ -415,30 +469,22 @@
     <div class="plot-area">
       <div class="windows">
         <div class="window">
-          <div class="window-head"><h2>Signal strength</h2><span class="hint" id="rssiHead">RSSI vs time</span></div>
+          <div class="window-head"><h2>RSSI</h2><span class="hint" id="rssiHead">over time</span></div>
           <div class="chart-wrap"><canvas id="rssiCanvas"></canvas></div>
         </div>
         <div class="window">
-          <div class="window-head"><h2>Channels</h2>
-            <div class="views" role="group" aria-label="Channels view">
-              <button class="btn small" data-scan-view="bars" aria-pressed="true">Bars</button>
-              <button class="btn small" data-scan-view="waterfall" aria-pressed="false" title="One row per scan; scan continuously to build it">Waterfall</button>
+          <div class="window-head view-bar" role="group" aria-label="View">
+              <button class="btn small" data-scan-view="bars" aria-pressed="true">Channels</button>
+              <button class="btn small" data-scan-view="waterfall" aria-pressed="false" title="One row per scan; scan continuously to build it">Scan waterfall</button>
               <button class="btn small" data-scan-view="board" aria-pressed="false" title="The hunt board: every pinned fox, its ID, last heard, cycle">Board</button>
-            </div>
-            <span class="hint" id="scanHead">RSSI per channel</span></div>
-          <div class="chart-wrap"><canvas id="scanCanvas"></canvas><div class="tip" id="scanTip"></div>
-            <div class="window-board" id="wBoard" hidden><table class="markers board"><thead><tr><th>MHz</th><th>ID</th><th>Heard</th><th>Max</th><th>Next</th><th>Trend</th><th></th></tr></thead><tbody id="wBoardBody"></tbody></table><p class="hint" id="wBoardEmpty">Nothing pinned yet: Pin from the Receiver, Pin strongest after a scan, or let autoseek do it.</p></div></div>
-        </div>
-        <div class="window wide">
-          <div class="window-head"><h2>Audio</h2>
-            <div class="views" role="group" aria-label="Audio view">
-              <button class="btn small" data-audio-view="waterfall" aria-pressed="true" title="The last 20 s of the passband: Morse shows as dashes on a line (tone) or as hiss cutting in and out (carrier)">Waterfall</button>
+              <button class="btn small" data-audio-view="waterfall" aria-pressed="false" title="The last 20 s of the passband: Morse shows as dashes on a line (tone) or as hiss cutting in and out (carrier)">Audio</button>
               <button class="btn small" data-audio-view="spectrum" aria-pressed="false">Passband</button>
               <button class="btn small" data-audio-view="cw" aria-pressed="false">CW text</button>
               <button class="btn small" data-audio-view="sstv" aria-pressed="false">SSTV picture</button>
-            </div>
-            <span class="hint" id="audioHead">from the sound card</span></div>
-          <div class="chart-wrap" id="audioWrap" data-view="spectrum">
+            <span class="hint" id="scanHead">RSSI per channel</span><span class="hint" id="audioHead" hidden>from the sound card</span></div>
+          <div class="chart-wrap" id="scanWrap"><canvas id="scanCanvas"></canvas><div class="tip" id="scanTip"></div>
+            <div class="window-board" id="wBoard" hidden><table class="markers board"><thead><tr><th>MHz</th><th>ID</th><th>Heard</th><th>Max</th><th>Next</th><th>Trend</th><th></th></tr></thead><tbody id="wBoardBody"></tbody></table><p class="hint" id="wBoardEmpty">Nothing pinned yet: Pin to board, Pin strongest after a scan, or let autoseek do it.</p></div></div>
+          <div class="chart-wrap" id="audioWrap" data-view="spectrum" hidden>
             <canvas id="audioCanvas"></canvas>
             <div class="cw-text" id="cwText" hidden><div class="cw-elements" id="cwElements"></div><div class="cw-decoded" id="cwDecoded"></div></div>
             <div class="sstv-view" id="sstvView" hidden><canvas id="sstvCanvas" width="320" height="256"></canvas><div class="hint" id="sstvCaption">No picture yet.</div></div>
@@ -447,14 +493,14 @@
       </div>
     </div>
 
-    <section class="console" id="console" aria-label="Fox console">
+    <section class="console closed" id="console" aria-label="Fox console">
       <div class="handle" id="conHandle" title="Drag to resize"></div>
       <div class="bar">
-        <h2>Fox console</h2>
-        <label>Log <select id="conDlMode"><option value="full">commands + replies</option><option value="cmd">commands only</option></select></label>
-        <button class="btn small" id="conDl" type="button">Download</button>
-        <button class="btn small" id="conCopy" type="button">Copy</button>
-        <button class="btn small" id="conClear" type="button">Clear</button>
+        <button class="btn small" id="conToggle" type="button" aria-expanded="false" aria-controls="log">Open console</button><span class="con-last" id="conLast"></span>
+        <label class="con-tool">Log <select id="conDlMode"><option value="full">commands + replies</option><option value="cmd">commands only</option></select></label>
+        <button class="btn small con-tool" id="conDl" type="button">Download</button>
+        <button class="btn small con-tool" id="conCopy" type="button">Copy</button>
+        <button class="btn small con-tool" id="conClear" type="button">Clear</button>
       </div>
       <div class="log" id="log"></div>
       <form class="log-send" id="sendForm">
@@ -463,34 +509,6 @@
       </form>
     </section>
 
-    <section class="firmware" id="firmwareSection" aria-label="Firmware">
-      <h2>Firmware for the fox</h2>
-      <p class="hint" style="margin:0 0 10px">The fox needs this page's <code>code.py</code> on it once. The XIAO ESP32-C3 has no USB drive, so the page writes the file through CircuitPython's REPL over the same USB serial connection — the same thing Thonny does — and reboots into it. Every fox is assumed to be running CircuitPython already (the stock DC34 fox is).</p>
-      <div class="fw-grid">
-        <div class="field"><label for="fwBand">SA868 fitted to this fox</label>
-          <select id="fwBand" style="width:100%"><option value="">leave as it is on the board</option><option value="vhf">VHF (2 m)</option><option value="uhf">UHF (70 cm)</option><option value="dual">dual-band</option></select>
-          <p class="hint">A setting the firmware keeps on the board, applied right after the install; one <code>code.py</code> serves every fox.</p></div>
-        <div class="field"><label for="fwCallsign">Callsign (optional)</label><input type="text" id="fwCallsign" placeholder="N0CALL" maxlength="16" style="text-transform:uppercase;width:100%">
-          <p class="hint">Stored on the board too. Needed before the transmitter can ever be armed.</p></div>
-        <div class="field" style="grid-column:1/-1"><label class="row check"><input type="checkbox" id="fwTx"> <span>Enable the transmit commands (<code>TX_ENABLED = True</code>). <span class="hint">Only with a license. The board still boots in receive and refuses to key until a callsign is stored and the session is armed; every key-down has a timer.</span></span></label></div>
-      </div>
-      <div class="tools" style="margin-top:8px">
-        <button class="btn primary" id="fwInstallBtn">Install on the fox over USB</button>
-        <button class="btn" id="fwDownloadBtn">Download code.py</button>
-        <span class="hint" id="fwVersionText" style="align-self:center">firmware —</span>
-      </div>
-      <div class="fw-progress" id="fwProgress" hidden><div class="bar"><div class="fill" id="fwFill"></div></div><span class="hint" id="fwNote"></span></div>
-      <p class="hint" id="fwStatus"></p>
-      <details class="fw-steps"><summary>What "Install" does, and doing it by hand</summary>
-        <ol>
-          <li>Opens the fox's serial port (Chrome or Edge; the chooser lists USB devices). If the fox is already connected to this page, that connection is used.</li>
-          <li>Interrupts whatever <code>code.py</code> is running (Ctrl+C), enters CircuitPython's raw REPL, writes the new file as <code>code.py.new</code>, then renames it over <code>code.py</code> — so a failed transfer leaves the old firmware in place.</li>
-          <li>Soft-reboots the board and waits for the new firmware's <code>ch&gt;</code> prompt, then applies the band and callsign above.</li>
-        </ol>
-        <p>By hand instead: download <code>code.py</code>, open it in Thonny with the interpreter set to <em>CircuitPython (generic)</em> on the fox's port, <em>File → Save As → CircuitPython device</em> as exactly <code>code.py</code>, Ctrl+D. Then disconnect Thonny — it holds the port — and connect here. A board that has never had CircuitPython flashed needs that first: <a href="https://github.com/HamRadioVillage/dc34fox#step-1--flash-circuitpython">dc34fox, step 1</a>.</p>
-        <p>Going back to the stock beacon: install <code>dc34fox</code>'s <code>code.py</code> the same way (Thonny), or any <code>code.py</code> through this page's console is out of scope — this installer only writes this project's firmware.</p>
-      </details>
-    </section>
   </main>
 </div>
 
