@@ -11,22 +11,28 @@
  * Threshold sits between a running floor and the running peak; a burst
  * needs ≥ minOnMs to count, so a scan hopping through doesn't register.
  */
+/** Carrier-keyed Morse is one burst made of short runs: gaps up to HOLD_MS (a word gap at 5 wpm is 1.7 s) belong to it. A run longer than any dah ends the burst when it ends. */
+const HOLD_MS = 2500, LONG_RUN_MS = 1500;
 export function createCycleTracker({ minOnMs = 800, minMargin = 20, keep = 8 } = {}) {
-  const ct = { keep, floor: null, peak: null, on: false, onsetT: null, onsetValid: false, onsets: [], durations: [], lastOff: null, seenOff: false, hardware: false };
-  ct.reset = () => { ct.floor = null; ct.peak = null; ct.on = false; ct.onsetT = null; ct.onsetValid = false; ct.onsets = []; ct.durations = []; ct.lastOff = null; ct.seenOff = false; };
+  // raw: the carrier right now; on: a burst is in progress, element gaps included
+  const ct = { keep, floor: null, peak: null, on: false, raw: false, runT: null, offT: null, onsetT: null, onsetValid: false, onsets: [], durations: [], lastOff: null, seenOff: false, hardware: false };
+  ct.reset = () => { ct.floor = null; ct.peak = null; ct.on = false; ct.raw = false; ct.runT = null; ct.offT = null; ct.onsetT = null; ct.onsetValid = false; ct.onsets = []; ct.durations = []; ct.lastOff = null; ct.seenOff = false; };
   ct.threshold = () => ct.floor == null ? Infinity : ct.floor + Math.max(minMargin, (ct.peak - ct.floor) / 2);
+  const end = () => {
+    ct.on = false; ct.seenOff = true; const dur = ct.offT - ct.onsetT;
+    if (dur >= minOnMs && ct.onsetValid) { ct.onsets.push(ct.onsetT); ct.durations.push(dur); if (ct.onsets.length > keep) { ct.onsets.shift(); ct.durations.shift(); } ct.lastOff = ct.offT; }
+  };
   ct.feed = (t, rssi) => {
     if (rssi < 0) return;
     if (ct.floor == null) { ct.floor = rssi; ct.peak = rssi; }
-    if (!ct.on) ct.floor = rssi < ct.floor ? ct.floor * 0.5 + rssi * 0.5 : ct.floor * 0.98 + rssi * 0.02;
+    if (!ct.raw) ct.floor = rssi < ct.floor ? ct.floor * 0.5 + rssi * 0.5 : ct.floor * 0.98 + rssi * 0.02;
     ct.peak = rssi > ct.peak ? rssi : Math.max(ct.peak - 0.05, ct.floor + minMargin);
     if (ct.hardware) return;   // the SQ wire owns on/off; RSSI only keeps the floor and peak
-    const thr = ct.threshold(), on = ct.on ? rssi > thr - 6 : rssi > thr + 6;
-    if (on && !ct.on) { ct.on = true; ct.onsetT = t; ct.onsetValid = ct.seenOff; }   // a burst already on when listening began has no known onset
-    else if (!on && ct.on) {
-      ct.on = false; ct.seenOff = true; const dur = t - ct.onsetT;
-      if (dur >= minOnMs && ct.onsetValid) { ct.onsets.push(ct.onsetT); ct.durations.push(dur); if (ct.onsets.length > keep) { ct.onsets.shift(); ct.durations.shift(); } ct.lastOff = t; }
-    } else if (!on) ct.seenOff = true;
+    const thr = ct.threshold(), raw = ct.raw ? rssi > thr - 6 : rssi > thr + 6;
+    if (raw && !ct.raw) { ct.raw = true; ct.runT = t; if (!ct.on) { ct.on = true; ct.onsetT = t; ct.onsetValid = ct.seenOff; } }   // a burst already on when listening began has no known onset
+    else if (!raw && ct.raw) { ct.raw = false; ct.offT = t; if (t - ct.runT >= LONG_RUN_MS) end(); }
+    else if (!raw && ct.on) { if (t - ct.offT > HOLD_MS) end(); }
+    else if (!raw) ct.seenOff = true;
   };
   const median = a => { if (!a.length) return null; const s = [...a].sort((x, y) => x - y); return s[s.length >> 1]; };
   /** { cycles, onMs, periodMs, nextAt, confidence } — nextAt is null until two bursts have been seen. */
@@ -51,8 +57,19 @@ export function createCycleTracker({ minOnMs = 800, minMargin = 20, keep = 8 } =
  * (squelch flutter at the burst edges) are merged.
  */
 export function createEdgeFeeder(tracker, { minOnMs = 300 } = {}) {
-  const ef = { offset: null, level: null, onsetT: null, bursts: 0, flutter: 0 };
+  // open: a burst is being collected; runT/offT: the current carrier run and the last carrier drop
+  const ef = { offset: null, level: null, onsetT: null, runT: null, offT: null, open: false, gaps: 0, bursts: 0, flutter: 0 };
   ef.sync = (foxNow, hostNow = Date.now()) => { ef.offset = hostNow - foxNow; };
+  const finish = long => {
+    ef.open = false; const dur = ef.offT - ef.onsetT;
+    if (long) ef.flutter += ef.gaps;   // short gaps before a long carrier were the squelch bouncing; in a keyed ID they are the Morse
+    ef.gaps = 0;
+    if (dur < minOnMs) { ef.flutter++; return 0; }
+    // a tracker burst: push the onset/duration directly, keeping its own ring
+    tracker.onsets.push(ef.onsetT); tracker.durations.push(dur); tracker.lastOff = ef.offT; tracker.seenOff = true;
+    const keep = tracker.keep ?? 8; while (tracker.onsets.length > keep) { tracker.onsets.shift(); tracker.durations.shift(); }
+    ef.bursts++; return 1;
+  };
   /** { ms, on } edges in order; returns the number of complete bursts recorded. */
   ef.feed = edges => {
     if (ef.offset == null) return 0;
@@ -60,22 +77,31 @@ export function createEdgeFeeder(tracker, { minOnMs = 300 } = {}) {
     for (const e of edges) {
       const t = e.ms + ef.offset;
       if (e.on === ef.level) continue;
-      if (e.on) { if (ef.level === false && ef.onsetT != null && ef.offT != null && t - ef.offT < minOnMs) { ef.flutter++; ef.level = true; continue; } ef.onsetT = t; ef.level = true; }
-      else {
-        ef.level = false; ef.offT = t;
-        if (ef.onsetT == null) continue;
-        const dur = t - ef.onsetT;
-        if (dur < minOnMs) { ef.flutter++; ef.onsetT = null; continue; }
-        // a tracker burst: push the onset/duration directly, keeping its own ring
-        tracker.onsets.push(ef.onsetT); tracker.durations.push(dur); tracker.lastOff = t; tracker.seenOff = true;
-        const keep = tracker.keep ?? 8; while (tracker.onsets.length > keep) { tracker.onsets.shift(); tracker.durations.shift(); }
-        ef.bursts++; n++; ef.onsetT = null;
+      ef.level = e.on;
+      if (e.on) {
+        const gap = ef.offT == null ? Infinity : t - ef.offT;
+        if (ef.open && gap > HOLD_MS) n += finish();
+        if (!ef.open && gap < minOnMs && ef.bursts && tracker.lastOff === ef.offT) {   // a fade inside a long carrier: the same burst goes on
+          ef.onsetT = tracker.onsets.pop(); tracker.durations.pop(); ef.bursts--; n--; ef.open = true; ef.gaps++;
+        } else if (!ef.open) { ef.open = true; ef.onsetT = t; ef.gaps = 0; }
+        else ef.gaps++;
+        ef.runT = t;
+      } else {
+        const known = ef.runT != null; ef.offT = t;               // the first edge ever may be a drop: its onset is unknown
+        if (ef.open && known && t - ef.runT >= LONG_RUN_MS) n += finish(true);
       }
     }
     return n;
   };
-  /** The tracker's `on` mirrors the wire so the page's "keyed now" and nextAt follow the hardware. */
-  ef.apply = (carrier, foxNow) => { if (ef.offset == null) return; const t = foxNow + ef.offset; if (carrier && !tracker.on) { tracker.on = true; tracker.onsetT = ef.onsetT ?? t; tracker.onsetValid = ef.onsetT != null; } else if (!carrier && tracker.on) { tracker.on = false; tracker.seenOff = true; } };
+  /** Mirrors the wire onto the tracker, and closes a keyed burst once it has been quiet long enough. Call it regularly, not only on edges. */
+  ef.apply = (carrier, foxNow) => {
+    if (ef.offset == null) return 0; const t = foxNow + ef.offset; let n = 0;
+    if (!carrier && ef.open && ef.offT != null && t - ef.offT > HOLD_MS) n = finish();
+    const on = carrier || ef.open;
+    if (on && !tracker.on) { tracker.on = true; tracker.onsetT = ef.open ? ef.onsetT : t; tracker.onsetValid = ef.open; }
+    else if (!on && tracker.on) { tracker.on = false; tracker.seenOff = true; }
+    return n;
+  };
   return ef;
 }
 

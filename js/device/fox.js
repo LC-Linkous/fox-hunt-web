@@ -173,8 +173,8 @@ export class Fox {
    */
   async rssiBurst(n = 20) {
     n = Math.min(Math.max(Math.round(n), 1), this.env.rssiBurstMax);
-    const t0 = Date.now();
     const r = await this._ok(`rssi ${n}`, 'rssi', { timeoutMs: 3000 + n * 150, quiet: true });
+    const t0 = Date.now() - r.ms;   // when the command went out, not when it joined the queue
     const ms = [], rssi = [];
     for (const line of r.body.split('\n')) {
       const v = line.trim().split(/\s+/); if (v.length < 2) continue;

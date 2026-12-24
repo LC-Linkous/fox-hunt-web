@@ -3,7 +3,8 @@ name: tests
 # Three layers, no hardware:
 #   node      the device layer and the pure logic against the simulated fox's byte stream
 #   firmware  the real firmware/code.py running on simulated CircuitPython + a simulated SA868
-#   page      the whole page in headless Chromium against the simulated fox
+#   page      the whole page in headless Chromium: against its own simulated fox, and (firmware-bridge)
+#             against the real firmware/code.py running on simulated boards in real time
 
 on:
   push:
@@ -47,4 +48,4 @@ jobs:
       - name: Install Playwright Chromium
         run: npm i --no-save playwright@1.49.1 && npx playwright install --with-deps chromium chromium-headless-shell
       - name: Page tests in headless Chromium
-        run: REQUIRE_BROWSER=1 node --test tests/page/page.test.mjs
+        run: REQUIRE_BROWSER=1 node --test --test-concurrency=1 tests/page/*.test.mjs

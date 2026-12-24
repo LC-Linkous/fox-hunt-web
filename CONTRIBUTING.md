@@ -53,7 +53,12 @@ Three layers, none of which needs a fox:
 node --test tests/*.test.mjs                 # device layer and pure logic, against the simulated fox
 cd tests/firmware && python3 -m unittest -v  # the real firmware/code.py on simulated CircuitPython + SA868
 node --test tests/page/page.test.mjs         # the page in headless Chromium (npm i playwright; npx playwright install chromium)
+node --test tests/page/firmware-bridge.test.mjs  # the page against the real firmware on two simulated boards, in real time (3 min)
 ```
+
+The page's own simulated fox is written alongside the page, so the two share
+their mistakes. Anything about timing, transmitting or recovering from a lost
+port belongs in `firmware-bridge.test.mjs`.
 
 The device tests drive `Fox` over the simulated fox's byte stream, so a
 changed reply shape or a command the page sends that the firmware no longer

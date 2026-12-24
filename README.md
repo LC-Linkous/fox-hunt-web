@@ -323,8 +323,8 @@ bench, nothing the hunt needs.
 
 `1`–`4` switch tabs, `Space` starts and stops the receiver, `S` seeks, `R`
 records, `P` pins the tuned channel, `B` opens the big screen, `/` goes to the console, `Esc`
-dismisses a message. Ignored while typing in a field; none of them
-transmits.
+dismisses a message. `Space`, `S`, `R` and `P` work on Hunt and Bench, where
+the receiver is. Ignored while typing in a field; none of them transmits.
 
 ## Bench diagnostics without the browser: `tools/foxdiag.py`
 
@@ -405,6 +405,7 @@ will not remember in a month. The TX fox must already have a callsign.
 | `js/audio/capture.js`, `fft.js`, `cw.js`, `sstv.js` | sound-card capture, FFT/Goertzel, the Morse decoder, the SSTV decoder and encoder |
 | `js/ui/`, `css/` | sidebar, console, settings, recorder, export; styles |
 | `tests/device.test.mjs`, `audio.test.mjs`, `session.test.mjs`, `hunt.test.mjs`, `bearing.test.mjs`, `installer.test.mjs` | the device layer over the simulated fox; the decoders against synthesized audio; session round trip and replay; the hunt logic against a synthetic fox; bearing captures against a synthetic yagi sweep and a two-bearing fix; the installer against a simulated raw REPL (`node --test`) |
+| `tests/page/` | the page in headless Chromium: `page.test.mjs` against its own simulated fox, `firmware-bridge.test.mjs` against `firmware/code.py` on two simulated boards in real time (`bridge.py`) |
 | `.github/workflows/pages.yml` | publishes the page and the firmware to GitHub Pages |
 | `.github/workflows/tests.yml` | syntax-checks every module and runs the tests |
 
@@ -474,7 +475,8 @@ to the board). Then, in this order:
 1. Store your callsign (Setup section). The firmware refuses to
    arm while it is `N0CALL`, and every beacon cycle sends it first.
 2. Tick the arming box in the Transmit section. That sends `tx arm`; it
-   lasts until you disconnect or the board reboots.
+   lasts until you disconnect or the board reboots. Pulling the cable from a
+   fox on battery is not a disconnect: a running beacon keeps running.
 3. Key, send a tone, send Morse, or start the beacon.
 
 What the firmware enforces, regardless of the page:

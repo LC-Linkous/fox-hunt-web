@@ -22,7 +22,7 @@ export function initShortcuts(keys) {
     if (t.closest?.('input, select, textarea, [contenteditable]')) return;
     if (e.key === ' ' && t.closest?.('button, a, summary')) return;
     const fn = keys[e.key.length === 1 ? e.key.toLowerCase() : e.key];
-    if (fn) { e.preventDefault(); fn(); }
+    if (fn && fn() !== false) e.preventDefault();   // false: not here; the key keeps its usual meaning
   });
 }
 

@@ -300,7 +300,7 @@ ptest('a reload comes back to the tab it left; an unsaved recording asks before 
   await d.close();
 });
 
-ptest('unplugged and plugged back in: the same port reconnects without the chooser, receiver resumed, not armed', async () => {
+ptest('unplugged and plugged back in: a new port object of the same fox reconnects without the chooser, receiver resumed, not armed', async () => {
   const ctx = await browser.newContext(); const page = await ctx.newPage(); const errors = []; page.on('pageerror', e => errors.push(e.message));
   // a Web Serial stand-in whose port is answered by the page's own simulated fox
   await page.addInitScript(() => {
@@ -318,7 +318,7 @@ ptest('unplugged and plugged back in: the same port reconnects without the choos
     }
     const port = new Port(); window.__port = port; window.__chooser = () => chooser;
     // events from a port bubble to navigator.serial with the port as target
-    port.dispatchToSerial = () => { const e = new Event('connect'); Object.defineProperty(e, 'target', { value: port }); serial.dispatchEvent(e); };
+    port.dispatchToSerial = () => { /* as Chrome: a new object */ const back = new Port(); const e = new Event('connect'); Object.defineProperty(e, 'target', { value: back }); serial.dispatchEvent(e); };
     serial.requestPort = async () => { chooser++; return port; }; serial.getPorts = async () => [port];
     Object.defineProperty(navigator, 'serial', { value: serial, configurable: true });
   });

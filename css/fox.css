@@ -204,6 +204,7 @@ section.start { width: 100%; max-width: 960px; margin: 0 auto; padding: clamp(24
 .start-title { margin: 0; font-size: clamp(1.6rem, 4vw, 2.4rem); line-height: 1.2; text-wrap: balance; } .start-lead { font-size: 1.15rem; color: var(--ink-2); margin: 10px 0 28px; }
 .start-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(320px, 100%), 1fr)); gap: 16px; margin-bottom: 20px; } .start-cards .setup-card { padding: 20px 22px; } .start-cards h3 { margin: 0; font-size: 1.25rem; }
 .start-cards .btn.block { min-height: 50px; font-size: 1.05rem; } .btn.link { border: 0; background: none; color: var(--accent); text-decoration: underline; padding: 8px 0; margin-top: 8px; }
+.start-err { margin: 12px 0 0; padding-left: 12px; border-left: 3px solid var(--err); font-size: .95rem; }
 body.start #connectBtn, body.start #demoBtn { display: none; }
 
 /* Transmit */

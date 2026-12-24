@@ -1,5 +1,43 @@
 # Changelog
 
+## v0.17.1 — audit: the page against the real firmware
+
+Page only: firmware stays **0.6.2**. The page was run against
+`firmware/code.py` itself on two simulated boards instead of its own
+simulated fox. What that turned up, fixed:
+
+Transmitting
+- *Disconnect* sent `rx`, which leaves the board armed. It sends `tx disarm`.
+- Leaving the page while transmitting could leave the fox transmitting: a
+  write at the last moment may never reach the port. The fox is now stopped
+  when the browser asks whether to leave.
+- Test pulses, the test tone and anything typed in the console showed no
+  on-air tag and no Stop. During Morse the tag could vanish at a status poll.
+- *Wait* and *Message* went back to the board's value a second after being
+  left. They are sent when left, like *WPM* and *Power*.
+- A key held past the 10 s limit went on saying KEYED after the board let go.
+- Status polls queued up behind long commands; the installer now disarms first.
+
+Hunting
+- A beacon keyed by carrier (Morse without a tone) never got a countdown, or
+  got nonsense ("on 0 s every 1 s") with the SQ wire. One ID is one burst.
+- SQ-wire edges from the previous frequency, or from a scan, were credited to
+  the new one: a quiet channel could show a learned beacon.
+- A carrier that never pauses left Hunt saying "stay here until it jumps".
+  After 45 s it gives the RSSI and says so.
+
+Connecting
+- Plugging a fox back in only reconnected if Chrome returned the same port
+  object. Now the same kind of device is opened and checked to be the fox that
+  left; another one is let go.
+- A stock fox gave only `no "ch>" prompt`. The first-run page points to the
+  installer; a busy port and an empty chooser have their own advice.
+- Unplugging right after an install was not noticed.
+
+Also: the receiver's keys (Space, S, R, P) work on Hunt and Bench only;
+readings carry the time they were taken, not queued; a saved CSV counts as
+saved. New tests: `tests/page/firmware-bridge.test.mjs`.
+
 ## v0.17.0 — first run, Bench, Transmit and Setup rebuilt
 
 Page only: firmware stays **0.6.2**. Everything the old layouts did is

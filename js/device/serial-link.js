@@ -31,7 +31,7 @@ export class SerialLink extends ShellLink {
   }
   _write(s) { return this.writer.write(this.enc.encode(s)); }
   /** Fire-and-forget write for page unload (no await possible). */
-  writeSync(s) { try { this.writer.write(this.enc.encode(s)); } catch {} }
+  writeSync(s) { try { this.writer.write(this.enc.encode(s)).catch(() => {}); } catch {} }
   info() {
     try { const i = this.port.getInfo(); return `usb ${i.usbVendorId?.toString(16)}:${i.usbProductId?.toString(16)}`; } catch { return 'n/a'; }
   }

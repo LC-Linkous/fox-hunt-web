@@ -131,3 +131,31 @@ test('trend: a stationary receiver with fading is not told it moved', () => {
   }
   assert.deepEqual([...words], ['same']);
 });
+
+test('carrier-keyed Morse is one burst per ID at 5 to 20 wpm, from RSSI and from wire edges', async () => {
+  const { createEdgeFeeder } = await import('../js/hunt.js');
+  const code = ['.--', '.----', '.-', '.--', ' ', '..-.', '---', '-..-'];   // W1AW FOX
+  for (const wpm of [5, 12, 20]) {
+    const u = 1200 / wpm, runs = []; let t = 0;
+    for (const c of code) { if (c === ' ') { t += 4 * u; continue; } for (const m of c) { const d = (m === '.' ? 1 : 3) * u; runs.push([t, t + d]); t += d + u; } t += 2 * u; }
+    const len = runs.at(-1)[1], period = len + 8000, on = ms => { const p = ms - 3000 < 0 ? -1 : (ms - 3000) % period; return runs.some(([a, b]) => p >= a && p < b); };
+    const rssi = createCycleTracker(), wire = createCycleTracker(); wire.hardware = true; const ef = createEdgeFeeder(wire); ef.sync(0, 0);
+    let level = false, edges = [];
+    for (let ms = 0; ms < period * 4; ms += 5) {
+      if (ms % 100 === 0) rssi.feed(ms, on(ms) ? 200 : 28);
+      if (on(ms) !== level) { level = !level; edges.push({ ms, on: level }); }
+      if (ms % 1000 === 0) { ef.feed(edges); edges = []; ef.apply(level, ms); }
+    }
+    for (const [name, tr] of [['rssi', rssi], ['wire', wire]]) {
+      const st = tr.status(period * 4); assert.ok(st.cycles >= 3, `${wpm} wpm ${name}: ${st.cycles} bursts`);
+      assert.ok(Math.abs(st.periodMs - period) <= 120 && Math.abs(st.onMs - len) <= 120, `${wpm} wpm ${name}: on ${st.onMs}/${len} every ${st.periodMs}/${period}`);
+    }
+  }
+});
+
+test('edge feeder: a fade inside a long carrier does not split the burst', async () => {
+  const { createEdgeFeeder } = await import('../js/hunt.js');
+  const ct = createCycleTracker(); ct.hardware = true; const ef = createEdgeFeeder(ct); ef.sync(0, 0);
+  ef.feed([{ ms: 1000, on: true }, { ms: 5000, on: false }, { ms: 5120, on: true }, { ms: 13000, on: false }]);
+  assert.deepEqual(ct.durations, [12000]); assert.equal(ef.bursts, 1);
+});
