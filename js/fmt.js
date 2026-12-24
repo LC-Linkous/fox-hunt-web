@@ -6,6 +6,8 @@ export const clamp = (v, a, b) => Math.min(b, Math.max(a, Number.isFinite(v) ? v
 
 /** "146.5650 MHz" — the firmware's four decimals. */
 export const fmtMHz = (f, digits = 4) => Number.isFinite(f) ? f.toFixed(digits) + ' MHz' : '—';
+/** Text from a file or a device, safe inside innerHTML. */
+export const esc = s => String(s ?? '').replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
 /** Short axis label: drop trailing zeros ("146.4", "433.9"). */
 export const fmtAxisMHz = f => f.toFixed(4).replace(/\.?0+$/, '');
 /** "12 s ago" style for the time axis. */

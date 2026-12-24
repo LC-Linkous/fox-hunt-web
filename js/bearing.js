@@ -12,8 +12,8 @@ const norm = d => ((d % 360) + 360) % 360;
 const circDiff = (a, b) => { let d = norm(a - b); if (d > 180) d -= 360; return d; };
 
 /** One capture: samples in, bearing out. */
-export function createCapture({ t = Date.now(), geo = null, freq = null } = {}) {
-  const cap = { t, geo, freq, samples: [], bins: null, result: null };
+export function createCapture({ t = Date.now(), geo = null, freq = null, quiet = null } = {}) {
+  const cap = { t, geo, freq, quiet, samples: [], bins: null, result: null };
   cap.add = (heading, rssi) => { if (!Number.isFinite(heading) || !(rssi >= 0)) return; cap.samples.push({ h: norm(heading), r: rssi }); cap.result = null; };
   /** Mean RSSI per 5° bin (NaN where nothing was sampled), lightly smoothed around the circle. */
   cap.binned = () => {
@@ -28,6 +28,7 @@ export function createCapture({ t = Date.now(), geo = null, freq = null } = {}) 
    * bearing: centre of the lobe (parabolic interpolation on the peak bin);
    * width: degrees over which the smoothed RSSI stays above half way
    * between floor and peak; coverage: degrees of the circle sampled.
+   * `quiet` is the channel's RSSI with nothing on it, when known.
    */
   cap.analyze = () => {
     if (cap.result) return cap.result;
@@ -45,12 +46,14 @@ export function createCapture({ t = Date.now(), geo = null, freq = null } = {}) 
     for (let k = 1; k < n / 2; k++) { const v = b[(pi + k) % n]; if (Number.isNaN(v) || v < half) break; width += BIN_DEG; }
     for (let k = 1; k < n / 2; k++) { const v = b[(pi - k + n) % n]; if (Number.isNaN(v) || v < half) break; width += BIN_DEG; }
     const quality = Math.min(1, (peak - floor) / 60) * Math.min(1, coverage / 270) * (width <= 120 ? 1 : 0.6);
-    return (cap.result = { ok: true, bearing, peak, floor, width, coverage, quality, why: coverage < 270 ? 'partial circle; the true peak may be outside what was turned through' : width > 120 ? 'broad lobe; a weak or saturated signal' : '' });
+    // a fox that paused during the turn puts the lobe where the antenna happened to point while it was on
+    const still = quiet == null ? 0 : cap.samples.filter(s => s.r < quiet + 10).length / cap.samples.length, paused = still > 0.25 ? `RSSI sat at the quiet floor for ${Math.round(still * 100)}% of the turn: if the fox paused, turn again inside one burst` : '';
+    return (cap.result = { ok: true, still, bearing, peak, floor, width, coverage, quality, why: paused ? paused : coverage < 270 ? 'partial circle; the true peak may be outside what was turned through' : width > 120 ? 'broad lobe; a weak or saturated signal' : '' });
   };
-  cap.serialize = () => ({ t: cap.t, geo: cap.geo, freq: cap.freq, samples: cap.samples.map(s => [Math.round(s.h * 10) / 10, s.r]) });
+  cap.serialize = () => ({ t: cap.t, geo: cap.geo, freq: cap.freq, quiet: cap.quiet, samples: cap.samples.map(s => [Math.round(s.h * 10) / 10, s.r]) });
   return cap;
 }
-export function restoreCapture(o) { const c = createCapture({ t: o.t, geo: o.geo, freq: o.freq }); for (const [h, r] of o.samples || []) c.add(h, r); return c; }
+export function restoreCapture(o) { const c = createCapture({ t: o.t, geo: o.geo, freq: o.freq, quiet: Number.isFinite(o.quiet) ? o.quiet : null }); for (const [h, r] of o.samples || []) c.add(h, r); return c; }
 
 /** Compass math: heading from a DeviceOrientation alpha (0 = north when absolute), manual offset applied. */
 export function headingFromAlpha(alpha, offset = 0) { return Number.isFinite(alpha) ? norm(360 - alpha + offset) : NaN; }

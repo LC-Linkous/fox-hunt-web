@@ -4,7 +4,7 @@ import { Fox } from './device/fox.js';
 import { SerialLink, hasWebSerial } from './device/serial-link.js';
 import { DemoLink } from './device/demo-link.js';
 import { BAND_KEYS, inBands } from './device/models.js';
-import { fmtMHz, peakIndex } from './fmt.js';
+import { esc, fmtMHz, peakIndex } from './fmt.js';
 import { squelchReport } from './sqtiming.js';
 import { renderRssi } from './plot/rssi.js';
 import { renderScan } from './plot/scan.js';
@@ -33,8 +33,8 @@ import { download, stamp, canvasPng } from './ui/export.js';
 import { createRecorder } from './ui/recorder.js';
 import { createToast, initShortcuts, createWakeLock } from './ui/quality.js';
 
-const APP_VERSION = '0.17.1';
-const FW_NEEDED = '0.6.2';
+const APP_VERSION = '0.17.2';
+const FW_NEEDED = '0.6.3';
 const BURST = 10;                 // readings per `rssi N` while the receiver runs (~1 s of data per round trip)
 const $ = id => document.getElementById(id);
 
@@ -78,12 +78,14 @@ const attenSel = $('attenSel'), attenCustom = $('attenCustom');
 function applyAtten() { const presets = [...attenSel.options].map(o => o.value); const v = String(settings.attenDb); if (presets.includes(v)) { attenSel.value = v; attenCustom.hidden = true; } else { attenSel.value = 'custom'; attenCustom.hidden = false; attenCustom.value = settings.attenDb; } }
 attenSel.addEventListener('change', () => { if (attenSel.value === 'custom') { attenCustom.hidden = false; attenCustom.focus(); return; } setAtten(parseInt(attenSel.value, 10)); });
 attenCustom.addEventListener('change', () => setAtten(Math.max(0, Math.min(120, parseInt(attenCustom.value, 10) || 0))));
-function setAtten(db) { if (db === settings.attenDb) return; settings.attenDb = db; saveSettings(); applyAtten(); state.events.push({ t: Date.now(), label: `${db} dB` }); state.max = -1; $('rssiMax').textContent = '—'; chart.dirty = true; if (state.fox) con.dim(`attenuator: ${db} dB in line (logged, not applied to the byte)`); }
+function setAtten(db) { if (db === settings.attenDb) return; settings.attenDb = db; state.trend.reset();   // a burst behind 20 dB is not colder than one without
+  saveSettings(); applyAtten(); state.events.push({ t: Date.now(), label: `${db} dB` }); state.max = -1; $('rssiMax').textContent = '—'; chart.dirty = true; if (state.fox) con.dim(`attenuator: ${db} dB in line (logged, not applied to the byte)`); }
 applyAtten();
 if (!hasWebSerial()) { $('noSerial').hidden = false; $('connectBtn').disabled = true; }
 
 // ---------------------------------------------------------------- status / model
 function setStatus(text, cls) { $('statusText').textContent = text; $('statusText').title = text; $('status').className = 'status ' + (cls || ''); }
+const SAME_CH = 0.0002;   // MHz: two frequencies this close are one channel
 function allowedBands() { const m = state.fox?.env; if (!m) return []; return settings.hamOnly ? m.hamBands : m.moduleBands; }
 const bandsText = bands => bands.map(([a, b]) => `${a}–${b}`).join(' and ') + ' MHz';
 
@@ -92,6 +94,7 @@ function applyModel() {
   const fox = state.fox, m = fox?.env, set = !!fox?.bandSet;
   const bands = allowedBands();
   $('bandHint').textContent = !fox ? 'Tunable range appears once a fox is connected.' : !set ? 'Pick the SA868 fitted to this fox under Setup; the frequency range follows.' : `Tunable: ${bandsText(bands)}${settings.hamOnly ? ' (amateur allocations; widen under Setup)' : ' (the module\'s full range)'}.`;
+  if (fox) for (const [id, v] of [['bwSel', fox.state.bw], ['sqSel', fox.state.squelch], ['volSel', fox.state.volume]]) if (Number.isFinite(v)) $(id).value = String(v);
   $('bandSel').classList.toggle('needs-attention', !!fox && !set);
   if (fox) $('bandSel').value = set ? fox.state.band : 'auto';
   if (bands.length) { $('freq').min = bands[0][0]; $('freq').max = bands[bands.length - 1][1]; }
@@ -149,6 +152,7 @@ function applyTx() {
   for (const el of document.querySelectorAll('.tx-only')) el.hidden = !avail;
   $('rxBadge').hidden = !fox || avail; $('rxBadge').textContent = 'RX only';
   const armed = avail && !!fox.state.armed, hasCall = !!fox && !!cs && cs !== 'N0CALL';
+  if (!avail) { state.foxRunning = false; state.keyed = false; }   // a fox that cannot transmit is not transmitting, whatever the last one did
   const step = (id, done) => $(id).classList.toggle('done', !!done);
   step('stepFw', avail); step('stepCall', hasCall); step('stepArm', armed); step('stepArmed', armed);
   $('stepFwText').textContent = !fox ? 'Connect a fox first.' : avail ? `Installed, ${fox.ident.firmware}` : 'This fox runs the listening firmware, so nothing here can key it.'; $('stepFwBtn').hidden = !fox || avail;
@@ -226,7 +230,7 @@ async function connect(demo, port = null) {
     state.fox = null; state.demo = false;
     try { await link.close(); } catch {}
     applyModel();
-  } finally { state.connecting = false; $('connectBtn').disabled = !navigator.serial; $('demoBtn').disabled = false; }
+  } finally { state.connecting = false; $('connectBtn').disabled = !navigator.serial; setEnabled(!!state.fox); }
 }
 // A cable knocked loose: when the same fox comes back, reconnect without the chooser and pick the receiver up again.
 // Arming is never restored (the board rebooted, and that is the point of arming).
@@ -245,7 +249,8 @@ navigator.serial?.addEventListener?.('connect', async e => {
   awaiting = null; setStatus('Fox is back — waiting for it to boot', 'demo');
   for (let i = 0; i < 4 && !state.fox && !state.connecting; i++) { await new Promise(r => setTimeout(r, 1500)); if (!state.fox) await connect(false, port); }
   if (!state.fox) { awaiting = w; setStatus('The fox did not come back — replug it, or press Connect', 'err'); return; }
-  if (whoIs(state.fox) !== w.who) { await disconnect(); awaiting = w; setStatus('That was a different fox — still waiting for the one that was unplugged', 'err'); return; }
+  if (whoIs(state.fox) !== w.who) { await disconnect(true);   // let go as it was: it may be somebody's running beacon
+    awaiting = w; setStatus('That was a different fox — still waiting for the one that was unplugged', 'err'); return; }
   if (w.live) startLive();
 });
 async function disconnect(silent) {
@@ -253,7 +258,7 @@ async function disconnect(silent) {
   if (!state.fox) return;
   stopLive(); stopScanLoop(); stopTxPoll(); stopSeek(); stopDecodePoll();
   if (!silent && state.fox.state.txAvailable) { try { if (state.air) await state.fox.cancel(); await state.fox.disarm(); } catch {} }   // beacon off, unkeyed and disarmed before the port closes
-  const fox = state.fox; state.fox = null; state.demo = false; state.sqFeeder = null; typed.clear();
+  const fox = state.fox; state.fox = null; state.demo = false; state.sqFeeder = null; typed.clear(); state.foxRunning = state.keyed = false; state.air = null; keyHeld = false;
   $('bandSel').value = 'auto';   // the next fox is read, not overwritten
   if (!silent) await fox.link.close(); else try { await fox.link.close(); } catch {}
   setStatus('Not connected', ''); applyModel(); chart.dirty = true;
@@ -268,6 +273,7 @@ window.addEventListener('pagehide', disarmNow);
 $('demoBtn').addEventListener('click', () => state.fox ? disconnect() : connect(true));
 $('bandSel').addEventListener('change', async () => {
   const v = $('bandSel').value; if (!state.fox || v === 'auto') return;
+  if (state.keyed || state.foxRunning) { con.err('band: this fox is transmitting; stop it first'); applyModel(); return; }
   stopLive(); stopScanLoop(); stopSeek(); state.cycle = createCycleTracker(); state.sqFeeder = null;
   try {
     await state.fox.band(v); con.dim(`module band set to ${v}`); setStatus(`${state.demo ? 'Simulated' : 'Connected'} · ${state.fox.ident.label}`, state.demo ? 'demo' : 'ok');
@@ -292,14 +298,15 @@ function requestedFreq() {
 async function tune() {
   const fox = state.fox; if (!fox || !fox.bandSet) return;
   if (state.keyed || state.foxRunning) { con.err('tune: the transmitter is keyed; stop it first'); return; }
-  try { const f = await fox.tune(requestedFreq()); onChannel(); $('freq').value = f.toFixed(4); $('tunedNow').textContent = fmtMHz(f); state.events.push({ t: Date.now(), label: fmtMHz(f) }); state.max = -1; $('rssiMax').textContent = '—'; state.cycle = board.get(f)?.cycle || createCycleTracker(); state.listenT = Date.now(); updateHunt(); if (settings.mode === 'hunt') renderHuntChannels(); chart.dirty = true; }
+  const seeking = state.seeking;
+  try { const want = requestedFreq(); if (seeking) stopSeek(); const f = await fox.tune(want); onChannel(); $('freq').value = f.toFixed(4); $('tunedNow').textContent = fmtMHz(f); state.events.push({ t: Date.now(), label: fmtMHz(f) }); state.max = -1; $('rssiMax').textContent = '—'; state.cycle = board.get(f)?.cycle || createCycleTracker(); state.listenT = Date.now(); updateHunt(); if (settings.mode === 'hunt') renderHuntChannels(); chart.dirty = true; if (seeking) startLive(); }   // it was listening; it goes on listening, here
   catch (e) { con.err('tune: ' + e.message); }
 }
 $('tuneBtn').addEventListener('click', tune);
 $('freq').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); tune(); } });
-$('bwSel').addEventListener('change', async () => { try { await state.fox?.bw(parseInt($('bwSel').value, 10)); } catch (e) { con.err(e.message); } });
-$('sqSel').addEventListener('change', async () => { try { await state.fox?.squelch(parseInt($('sqSel').value, 10)); } catch (e) { con.err(e.message); } });
-$('volSel').addEventListener('change', async () => { try { await state.fox?.volume(parseInt($('volSel').value, 10)); } catch (e) { con.err(e.message); } });
+$('bwSel').addEventListener('change', async () => { try { await state.fox?.bw(parseInt($('bwSel').value, 10)); } catch (e) { con.err(e.message); applyModel(); } });
+$('sqSel').addEventListener('change', async () => { try { await state.fox?.squelch(parseInt($('sqSel').value, 10)); } catch (e) { con.err(e.message); applyModel(); } });
+$('volSel').addEventListener('change', async () => { try { await state.fox?.volume(parseInt($('volSel').value, 10)); } catch (e) { con.err(e.message); applyModel(); } });
 
 function takeSample(t, rssi, f) {
   state.samples.push({ t, rssi, f }); if (state.samples.length > 20000) state.samples.shift(); chart.huntDirty = true;
@@ -335,8 +342,8 @@ function showFoxDecode() {
 async function pollDecoded() {
   const fox = state.fox; if (!fox?.state.decode || state.scanning || Date.now() - foxDecode.lastPoll < 900) return;
   foxDecode.lastPoll = Date.now();
-  const d = await fox.decoded();
-  for (const b of d.bursts) { const was = foxDecode.bursts.get(b.ms); foxDecode.bursts.set(b.ms, { ms: b.ms, text: b.text }); if (!was || was.text !== b.text) cwLogSet('fox', b.ms, b.text, d.wpm); if (b.text.length >= 4 && was?.text !== b.text) noteDecoded(b.text); }
+  const d = await fox.decoded(), off = Date.now() - d.now;
+  for (const b of d.bursts) { const was = foxDecode.bursts.get(b.ms); foxDecode.bursts.set(b.ms, { ms: b.ms, text: b.text }); if (!was || was.text !== b.text) { const here = b.ms + off > (state.freqT || 0) - 100; cwLogSet('fox', b.ms, b.text, d.wpm, here); if (here && b.text.length >= 4) noteDecoded(b.text); } }
   while (foxDecode.bursts.size > 50) foxDecode.bursts.delete(foxDecode.bursts.keys().next().value);
   if (d.bursts.length) showFoxDecode();
 }
@@ -373,7 +380,8 @@ $('sqWire').addEventListener('change', async () => {
   $('foxDecodeChk').disabled = !fox.state.sqWire || (fox.ident.build?.[1] ?? 0) < 6; $('sqtClearBtn').disabled = $('sqtReadBtn').disabled = !fox.state.sqWire; if (!fox.state.sqWire) $('foxDecodeChk').checked = false; showFoxDecode();
 });
 /** The receiver has just settled on a channel. Wire edges from before this moment belong to another frequency. */
-function onChannel() { state.freqT = Date.now(); state.sqFeeder = null; }
+function onChannel(moved = true) { state.freqT = Date.now(); state.sqFeeder = null; if (moved) idText.tone = idText.carrier = ''; }
+const idText = { tone: '', carrier: '' };   // decoded since the last retune: a callsign heard before it names another channel
 /** One `events` round: hardware edges into the current channel's cycle tracker. Called about once a second while the receiver runs. */
 async function pollEvents() {
   const fox = state.fox; if (!fox?.state.sqWire) return;
@@ -393,6 +401,7 @@ async function liveLoop() {
   let got = 0, since = performance.now(), failures = 0;
   while (state.live && state.fox && state.gen.live === gen) {
     if (state.scanning || state.keyed || state.foxRunning) { if (state.foxRunning) $('hStatus').textContent = 'receiver paused: this fox is running as a beacon (stop it in Transmit)'; await new Promise(r => setTimeout(r, 100)); continue; }   // a scan has the receiver retuning; TX has it keyed
+    if ($('hStatus').textContent.startsWith('receiver paused')) $('hStatus').textContent = '';
     try {
       const burst = await state.fox.rssiBurst(state.capturing ? 3 : BURST);   // short bursts while a bearing is being captured: the antenna is moving
       for (let i = 0; i < burst.n; i++) takeSample(burst.t0 + burst.ms[i], burst.rssi[i], burst.f);
@@ -434,12 +443,12 @@ async function doScan() {
     const s = await fox.scan(start, stop, stepKHz, { quiet: state.scanLoop });
     acceptScan(s); recorder.addScan(s, stampFor());
   } catch (e) { con.err('scan: ' + e.message); }
-  finally { state.scanning = false; onChannel(); $('scanBtn').disabled = !state.fox?.bandSet || state.scanLoop; $('scanBtn').textContent = 'Scan once'; $('scanBtn').classList.remove('busy'); }
+  finally { state.scanning = false; onChannel(false); $('scanBtn').disabled = !state.fox?.bandSet || state.scanLoop; $('scanBtn').textContent = 'Scan once'; $('scanBtn').classList.remove('busy'); }
 }
 /** A scan (live or replayed) lands here: the bars, the peak readout, and a waterfall row when the grid matches. */
 function acceptScan(s) {
   state.scan = s;
-  const sameGrid = state.rowsF && state.rowsF.length === s.n && Math.abs(state.rowsF[0] - s.f[0]) < 1e-6 && Math.abs(state.rowsF[s.n - 1] - s.f[s.n - 1]) < 1e-6;
+  const sameGrid = state.rowsF && state.rowsF.length === s.n && Math.abs(state.rowsF[0] - s.f[0]) < SAME_CH && Math.abs(state.rowsF[s.n - 1] - s.f[s.n - 1]) < SAME_CH;
   if (!sameGrid) { state.rows = []; state.rowsF = s.f.slice(); }
   state.rows.unshift({ t: s.t, rssi: s.rssi.slice() }); if (state.rows.length > WATERFALL_ROWS) state.rows.pop();
   const p = peakIndex(s.rssi);
@@ -465,7 +474,7 @@ $('wavOpenBtn').addEventListener('click', () => showPane('audio'));
 async function scanLoop() {
   const gen = ++state.gen.scan;
   const b = $('scanLoopBtn'); b.textContent = 'Stop scanning'; b.classList.add('running'); b.setAttribute('aria-pressed', 'true'); $('scanBtn').disabled = true;
-  while (state.scanLoop && state.fox && state.gen.scan === gen) { await doScan(); await new Promise(r => setTimeout(r, 200)); }
+  while (state.scanLoop && state.fox && state.gen.scan === gen) { if (!state.keyed && !state.foxRunning) await doScan(); await new Promise(r => setTimeout(r, 200)); }
   if (state.gen.scan === gen) stopScanLoop();
 }
 function stopScanLoop() { state.scanLoop = false; state.gen.scan++; const b = $('scanLoopBtn'); b.textContent = 'Scan continuously'; b.classList.remove('running'); b.setAttribute('aria-pressed', 'false'); $('scanBtn').disabled = !state.fox?.bandSet; }
@@ -524,16 +533,16 @@ $('bLiveBtn').addEventListener('click', () => $('hLiveBtn').click());
 document.addEventListener('fullscreenchange', () => { if (!document.fullscreenElement) setBig(false); });   // Esc in full screen never reaches the page as a key
 function updateBig(st, live, last, cd) {
   const fox = state.fox, f = last?.f ?? fox?.state.freq, tr = state.trend.compare(), shown = live || state.replaying;
-  const name = channels().find(c => f != null && Math.abs(c.f - f) < 1e-6)?.label;
+  const name = channels().find(c => f != null && Math.abs(c.f - f) < SAME_CH)?.label;
   $('bFreq').textContent = f == null ? '' : `· ${fmtMHz(f)}${name ? ` · ${name}` : ''}${state.replaying ? ' · replay' : state.demo ? ' · simulated' : ''}`;
   $('bRssi').textContent = shown && last?.rssi >= 0 ? String(last.rssi) : '—'; $('bRssi').classList.toggle('dim', !shown);
   $('bSub').textContent = `out of 255${state.max >= 0 ? ` · max ${state.max}` : ''}${settings.attenDb ? ` · ${settings.attenDb} dB atten` : ''}`;
   $('bWord').textContent = tr ? { warmer: 'WARMER', colder: 'COLDER', same: 'SAME' }[tr.word] : '—'; $('bWord').dataset.word = tr?.word || '';
   $('bDelta').textContent = tr ? `peak RSSI ${tr.level}, ${tr.delta > 0 ? 'up' : tr.delta < 0 ? 'down' : 'no change'}${tr.delta ? ` ${Math.abs(tr.delta)}` : ''}` : 'needs two bursts';
   $('bNext').textContent = cd; $('bNext').className = 'next' + (st.on ? ' now' : '');
-  const id = state.lastId && f != null && Math.abs(state.lastId.f - f) < 1e-6 ? state.lastId.call : ''; $('bIdBox').hidden = !id; $('bId').textContent = id;
+  const id = state.lastId && f != null && Math.abs(state.lastId.f - f) < SAME_CH ? state.lastId.call : ''; $('bIdBox').hidden = !id; $('bId').textContent = id;
   $('bLiveBtn').textContent = state.live ? 'Stop receiver' : 'Start receiver'; $('bLiveBtn').classList.toggle('running', state.live); $('bLiveBtn').disabled = !fox?.bandSet;
-  $('bLine').textContent = !fox && !state.replaying ? 'Leave the big screen and connect a fox' : !shown ? 'Press Start receiver' : st.on ? 'FOX IS ON: walk toward the bigger RSSI' : st.cycles || tr ? 'The fox is quiet. It will key again' : now45() ? 'No burst yet: walk, and see whether RSSI moves' : 'Listening for the fox';
+  $('bLine').textContent = !fox && !state.replaying ? 'Leave the big screen and connect a fox' : !shown ? 'Press Start receiver' : st.on ? 'FOX IS ON: walk toward the bigger RSSI' : st.lost ? `Fox not heard for ${Math.round(st.quietMs / 1000)} s: stopped or out of reach` : st.cycles || tr ? 'The fox is quiet. It will key again' : now45() ? 'No burst yet: walk, and see whether RSSI moves' : 'Listening for the fox';
   const a = fit($('bCanvas')); if (!a) return;
   const k = Math.max(1, a.H / 170); a.ctx.scale(k, k);   // the axis text grows with the screen
   renderRssi(a.ctx, a.W / k, a.H / k, state.samples, { windowS: Math.max(60, Math.min(settings.windowS, 120)), range: rssiRange(), maxHold: state.max >= 0 ? state.max : null, events: state.events, readout: false });
@@ -546,9 +555,9 @@ function renderHuntChannels() {
   el.innerHTML = ''; el.hidden = !list.length || !state.fox;
   for (const c of list) {
     const b = document.createElement('button'); b.type = 'button'; b.className = 'btn';
-    const on = state.fox?.state.freq != null && Math.abs(state.fox.state.freq - c.f) < 1e-6; b.setAttribute('aria-pressed', String(on)); if (on) b.classList.add('running');
-    b.innerHTML = `<b>${c.f.toFixed(3)}</b><br><span>${c.label || ''}</span>`;
-    b.addEventListener('click', async () => { if (state.seeking) stopSeek(); $('freq').value = c.f.toFixed(4); await tune(); renderHuntChannels(); });
+    const on = state.fox?.state.freq != null && Math.abs(state.fox.state.freq - c.f) < SAME_CH; b.setAttribute('aria-pressed', String(on)); if (on) b.classList.add('running');
+    b.innerHTML = `<b>${c.f.toFixed(3)}</b><br><span>${esc(c.label)}</span>`;
+    b.addEventListener('click', async () => { $('freq').value = c.f.toFixed(4); await tune(); renderHuntChannels(); });
     el.appendChild(b);
   }
 }
@@ -559,10 +568,17 @@ function txStatusText() {
   const a = state.fox; if (a?.state.txAvailable) { if (a.state.foxRunning) parts.push(`beacon on ${fmtMHz(a.state.freq)} · ${a.state.foxCycles} cycle${a.state.foxCycles === 1 ? '' : 's'}`); else if (state.air) parts.push(`${state.air} on ${fmtMHz(a.state.freq)}`); else if (a.state.keyed || state.keyed) parts.push(`keyed on ${fmtMHz(a.state.freq)}${a.state.keyedLeft ? ` · ${a.state.keyedLeft.toFixed(0)} s left` : ''}`); }
   return parts;
 }
+/** Seek, a scan range or the console can leave the receiver anywhere the module goes; the transmitter keeps to the setting. */
+function txHere() {
+  const fox = state.fox, bands = fox?.env.hamBands || [];
+  if (fox && settings.hamOnly && !inBands(fox.state.freq, bands)) throw new Error(`not transmitting: ${fmtMHz(fox.state.freq)} is outside the amateur allocations (${bandsText(bands)}). Tune inside them first`);
+}
 /** Runs a command that transmits. From the moment it is asked, not once the board answers, this page counts as on the air: tag, Stop, and the stop on leaving. */
-async function onAir(what, fn) {
+async function onAir(what, fn) {   // throws before anything is sent when this is no place to transmit
+  txHere();
   state.air = what; state.keyed = true; showTxTag();
-  try { return await fn(); } finally { state.air = null; state.keyed = false; applyTx(); }
+  const fox = state.fox;
+  try { return await fn(); } finally { if (state.fox === fox) { state.air = null; state.keyed = false; } applyTx(); }
 }
 function showTxTag() {
   const parts = txStatusText(); const on = parts.length > 0;
@@ -602,11 +618,11 @@ function applyWires() {
 for (const id of ['wireAudioIn', 'wireAudioOut']) $(id).addEventListener('change', () => { settings[id] = $(id).checked; saveSettings(); applyWires(); if (id === 'wireAudioIn' && !settings.wireAudioIn && state.cycle.source === 'audio') { state.cycle.hardware = false; state.cycle.source = null; } });
 $('chanAddBtn').addEventListener('click', () => {
   const f = parseFloat($('chanFreq').value); if (!Number.isFinite(f)) { chanNote('enter a frequency in MHz'); return; }
-  const list = channels(); if (list.some(c => Math.abs(c.f - f) < 1e-6)) { chanNote('already listed'); return; }
+  const list = channels(); if (list.some(c => Math.abs(c.f - f) < SAME_CH)) { chanNote('already listed'); return; }
   list.push({ label: $('chanLabel').value.trim() || `Fox ${list.length + 1}`, f }); saveChannels(list); $('chanLabel').value = `Fox ${list.length + 1}`; $('chanFreq').value = (f + 0.025).toFixed(4); chanNote(`added ${f.toFixed(4)}`);
 });
 $('chanFreq').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); $('chanAddBtn').click(); } });
-$('chanDefaultsBtn').addEventListener('click', () => { const list = channels(); for (const [label, f] of [['Fox 2 m', 146.565], ['Fox 70 cm', 433.9]]) if (!list.some(c => Math.abs(c.f - f) < 1e-6)) list.push({ label, f }); saveChannels(list); });
+$('chanDefaultsBtn').addEventListener('click', () => { const list = channels(); for (const [label, f] of [['Fox 2 m', 146.565], ['Fox 70 cm', 433.9]]) if (!list.some(c => Math.abs(c.f - f) < SAME_CH)) list.push({ label, f }); saveChannels(list); });
 $('chanPinAllBtn').addEventListener('click', () => { let n = 0; for (const c of channels()) { if (!board.get(c.f)) n++; board.pin(c.f, { label: c.label }); } chanNote(`${n} pinned (${channels().length} on the board)`); });
 $('chanSeekBtn').addEventListener('click', () => { settings.seekChannels = true; $('seekChans').checked = true; saveSettings(); chanNote(channels().length ? 'autoseek will step the event channels (until a scan range is chosen in Scan & seek)' : 'no channels to seek'); });
 $('chanExportBtn').addEventListener('click', () => download(`fox-channels-${stamp()}.json`, new Blob([JSON.stringify({ tool: 'fox-hunt-web', channels: channels() }, null, 2)], { type: 'application/json' })));
@@ -627,8 +643,8 @@ seekPin.addEventListener('change', () => { settings.seekPin = seekPin.checked; s
 
 /** Channel list for the seek: the Scan section's start / stop / step. */
 function seekChannels() {
-  if (settings.seekChannels) { const ev = channels().filter(c => inBands(c.f, state.fox?.env.moduleBands || [])).map(c => c.f); if (ev.length) return ev; }
-  const { start, stop, stepKHz, count } = scanParams(); if (!count || count > 128) return []; const ch = []; for (let i = 0; i < count; i++) ch.push(+(start + i * stepKHz / 1000).toFixed(4)); return ch;
+  if (settings.seekChannels) { const ev = channels().filter(c => inBands(c.f, allowedBands())).map(c => c.f); if (ev.length) return ev; }
+  const { start, stop, stepKHz, count } = scanParams(); if (!count || count > 128) return []; const ch = []; for (let i = 0; i < count; i++) ch.push(+(start + i * stepKHz / 1000).toFixed(4)); return ch.filter(f => inBands(f, allowedBands()));
 }
 function seekStatus(t) { $('seekStatus').textContent = t; if (state.seeking) $('hStatus').textContent = t; }
 async function seekLoop() {
@@ -673,7 +689,7 @@ function stopSeek() {
 function startSeek() {
   if (!state.fox?.bandSet || state.seeking) return;
   if (state.replaying) exitReplay(); stopLive(); stopScanLoop();
-  const ch = seekChannels(); if (!ch.length) { const { count } = scanParams(); con.err(count > 128 ? `seek: the scan range is ${count} channels; seek takes up to 128 (widen the step or narrow the range)` : 'seek: set a scan range first'); return; }
+  const ch = seekChannels(); if (!ch.length) { const { count } = scanParams(); con.err(count > 128 ? `seek: the scan range is ${count} channels; seek takes up to 128 (widen the step or narrow the range)` : count ? `seek: that scan range is outside ${bandsText(allowedBands())}` : 'seek: set a scan range first'); return; }
   seeker.setChannels(ch); seeker.margin = settings.seekMargin; seeker.dwellMs = settings.seekDwell * 1000;
   state.seeking = true; state.seekDwelling = false; seekLoop();
 }
@@ -687,15 +703,15 @@ for (const id of ['pinBtn', 'hPinBtn']) $(id).addEventListener('click', () => { 
 $('boardAddBtn').addEventListener('click', () => { const f = parseFloat($('boardFreq').value); if (Number.isFinite(f)) { board.pin(f, { label: 'manual' }); $('boardFreq').value = ''; } });
 $('boardClearBtn').addEventListener('click', () => board.clear());
 const fmtAgoShort = t => t == null ? '—' : (() => { const s = (Date.now() - t) / 1000; return s < 60 ? `${s.toFixed(0)} s` : s < 3600 ? `${(s / 60).toFixed(0)} m` : `${(s / 3600).toFixed(1)} h`; })();
-const fmtCountdown = (st, now) => !st.nextAt ? '—' : (() => { const s = (st.nextAt - now) / 1000; return st.on ? 'ON AIR' : s <= 0 ? 'now' : s < 60 ? `${Math.ceil(s)} s` : `${Math.floor(s / 60)}:${String(Math.ceil(s % 60)).padStart(2, '0')}`; })();
+const fmtCountdown = (st, now) => { if (st.lost) return 'silent'; if (!st.nextAt) return '—'; const s = Math.ceil((st.nextAt - now) / 1000); return st.on ? 'ON AIR' : s <= 0 ? 'now' : s < 60 ? `${s} s` : `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; };
 function renderBoard() {
-  const list = board.list(), now = Date.now();
+  const list = board.list(), now = state.replaying && state.samples.length ? state.samples[state.samples.length - 1].t : Date.now();
   for (const [bodyId, emptyId] of [['boardBody', 'boardEmpty'], ['hBoardBody', 'hBoardEmpty'], ['wBoardBody', 'wBoardEmpty']]) {
     const tb = $(bodyId); tb.innerHTML = ''; $(emptyId).hidden = list.length > 0;
     for (const x of list) {
       const st = x.cycle.status(now), tr = document.createElement('tr'); if (st.on) tr.className = 'on';
-      const tuned = state.fox?.state.freq != null && Math.abs(state.fox.state.freq - x.f) < 1e-6;
-      tr.innerHTML = `<td>${x.f.toFixed(4)}${tuned ? ' ◂' : ''}</td><td class="${x.id ? 'id' : ''}">${x.id || (x.label || '')}</td><td>${fmtAgoShort(x.lastHeard)}</td><td>${x.max >= 0 ? x.max : '—'}</td><td>${fmtCountdown(st, now)}${st.cycles >= 2 ? `<span class="hint"> /${(st.periodMs / 1000).toFixed(0)} s</span>` : ''}</td><td></td><td></td>`;
+      const tuned = state.fox?.state.freq != null && Math.abs(state.fox.state.freq - x.f) < SAME_CH;
+      tr.innerHTML = `<td>${x.f.toFixed(4)}${tuned ? ' ◂' : ''}</td><td class="${x.id ? 'id' : ''}">${esc(x.id || x.label)}</td><td>${fmtAgoShort(x.lastHeard)}</td><td>${x.max >= 0 ? x.max : '—'}</td><td>${fmtCountdown(st, now)}${st.cycles >= 2 ? `<span class="hint"> /${(st.periodMs / 1000).toFixed(0)} s</span>` : ''}</td><td></td><td></td>`;
       const sp = document.createElement('canvas'); sp.className = 'spark'; sp.width = 72; sp.height = 18; drawSpark(sp, x.spark); tr.children[5].appendChild(sp);
       const t = document.createElement('button'); t.type = 'button'; t.textContent = '↗'; t.title = 'Tune here'; t.addEventListener('click', () => { $('freq').value = x.f.toFixed(4); tune(); });
       const r = document.createElement('button'); r.type = 'button'; r.textContent = '×'; r.title = 'Unpin'; r.addEventListener('click', () => board.unpin(x.f));
@@ -716,6 +732,7 @@ function huntGuide(st, live, last, sLeft) {
   else if (state.seeking && !state.seekDwelling) { step = 1; text = 'Seeking: stepping the channels. It stops where a signal rises over that channel\'s floor.'; }
   else if (!live) { step = 1; text = `Start receiver to listen on ${fmtMHz(fox.state.freq)}${channels().length > 1 ? ', or Seek to step the event channels' : ''}.`; }
   else if (st.on) { step = 3; on = true; text = `FOX IS ON — walk toward the warmer number; with a yagi, swing it and note where RSSI peaks (max ${state.max}). Hold Capture for a bearing.`; }
+  else if (st.lost) { step = 2; text = `Nothing heard on ${fmtMHz(fox.state.freq)} for ${Math.round(st.quietMs / 1000)} s; a burst was due every ${Math.round(st.periodMs / 1000)} s. The fox has stopped or is out of reach: go back to where it was last heard, or take the attenuator off.`; }
   else if (st.cycles === 0 && now45()) { step = 2; text = `No burst on ${fmtMHz(fox.state.freq)} in ${Math.round((Date.now() - state.listenT) / 1000)} s; RSSI is ${last?.rssi >= 0 ? last.rssi : '—'}. Either nothing is sending here, or this fox never pauses: walk, and see whether RSSI moves.`; }
   else if (st.cycles === 0) { step = 2; text = `Listening on ${fmtMHz(fox.state.freq)}. RSSI is ${last?.rssi >= 0 ? last.rssi : '—'} now. Stay here until it jumps up and drops back: that is one burst.`; }
   else if (st.cycles === 1) { step = 2; text = 'One burst heard. One more and the countdown will say when the next comes — stay on the channel.'; }
@@ -725,7 +742,7 @@ function huntGuide(st, live, last, sLeft) {
   g.classList.toggle('on', on); $('hGuideStep').textContent = String(step); $('hGuideText').textContent = text;
 }
 function updateHunt() {
-  const now = Date.now(), st = state.cycle.status(now), last = state.samples[state.samples.length - 1];
+  const last = state.samples[state.samples.length - 1], now = state.replaying && last ? last.t : Date.now(), st = state.cycle.status(now);   // a replay runs on its own clock
   const live = (state.live || state.seeking) && last && now - last.t < 3000;
   $('hRssi').textContent = live ? (last.rssi >= 0 ? String(last.rssi) : '—') : '—'; $('hRssi').classList.toggle('dim', !live);
   $('hFreq').textContent = state.fox ? `${state.fox.state.freq != null ? fmtMHz(state.fox.state.freq) : 'not tuned'}${state.max >= 0 ? ` · max ${state.max}` : ''}${settings.attenDb ? ` · ${settings.attenDb} dB atten` : ''}` : 'not connected';
@@ -761,13 +778,19 @@ for (const id of ['headingSlider', 'hHeadingSlider']) $(id).addEventListener('in
 for (const id of ['compassBtn', 'hCompassBtn']) $(id).addEventListener('click', async () => { if (compass.on) compass.stop(); else { await compass.start(); if (compass.source === 'none') con.dim('no compass on this device: the heading slider is used'); } updateHeading(); });
 for (const id of ['northBtn', 'hNorthBtn']) $(id).addEventListener('click', () => { compass.markNorth(); for (const o of ['headingSlider', 'hHeadingSlider']) $(o).value = Math.round(compass.manual || 0); con.dim('north marked'); updateHeading(); });
 
+/** A hold button for people without a pointer: Space or Enter held down does what a press does; letting go, or leaving the button, releases. */
+function holdByKeyboard(b, down, up) {
+  let held = false; const release = () => { if (held) { held = false; up(); } };
+  b.addEventListener('keydown', e => { if (e.key !== ' ' && e.key !== 'Enter') return; e.preventDefault(); if (e.repeat || held || b.disabled) return; held = true; down(); });
+  b.addEventListener('keyup', e => { if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); release(); } }); b.addEventListener('blur', release);
+}
 function captureList() { return state.captures.map((c, i) => ({ cap: c, label: c.label || `#${i + 1}`, active: c === state.capturing || (!state.capturing && i === state.captures.length - 1) })); }
 const captureNote = t => { $('captureStatus').textContent = t; $('hBearingText').textContent = t; };
 function beginCapture() {
   if (!state.fox?.bandSet || state.capturing) return;
   if (!state.live && !state.seeking) startLive();
   if (!Number.isFinite(compass.current())) { captureNote('no heading: turn the compass on or drag the heading slider'); return; }
-  const c = createBearingCapture({ t: Date.now(), geo: geo.stamp(), freq: state.fox.state.freq }); c.label = `#${state.captures.length + 1}`;
+  const c = createBearingCapture({ t: Date.now(), geo: geo.stamp(), freq: state.fox.state.freq, quiet: state.cycle.seenOff ? state.cycle.floor : null }); c.label = `#${state.captures.length + 1}`;
   state.capturing = c; state.liveBearing = null; updateHeading();
   for (const id of ['captureBtn', 'hCaptureBtn']) { $(id).setAttribute('aria-pressed', 'true'); $(id).textContent = 'Capturing — turn a full circle'; }
   
@@ -783,12 +806,12 @@ function endCapture() {
   con.dim(`bearing capture ${c.label}: ${r.ok ? Math.round(r.bearing) + '°' : 'no lobe'} from ${c.samples.length} readings over ${r.coverage}°`);
   chart.dirty = true;
 }
-for (const id of ['captureBtn', 'hCaptureBtn']) { const b = $(id); b.addEventListener('pointerdown', e => { if (b.disabled) return; b.setPointerCapture(e.pointerId); beginCapture(); }); for (const ev of ['pointerup', 'pointercancel', 'lostpointercapture']) b.addEventListener(ev, endCapture); }
+for (const id of ['captureBtn', 'hCaptureBtn']) { const b = $(id); b.addEventListener('pointerdown', e => { if (b.disabled) return; b.setPointerCapture(e.pointerId); beginCapture(); }); holdByKeyboard(b, beginCapture, endCapture); for (const ev of ['pointerup', 'pointercancel', 'lostpointercapture']) b.addEventListener(ev, endCapture); }
 function renderBearings() {
   const tb = $('bearingBody'); tb.innerHTML = ''; $('bearingEmpty').hidden = state.captures.length > 0;
   state.captures.forEach((c, i) => {
     const r = c.analyze(), tr = document.createElement('tr');
-    tr.innerHTML = `<td>${new Date(c.t).toLocaleTimeString()}</td><td>${c.freq?.toFixed(4) ?? '—'}</td><td>${r.ok ? Math.round(r.bearing) + '°' : '—'}</td><td>${r.ok ? '±' + Math.round(r.width / 2) + '°' : r.why}</td><td>${c.geo ? `±${c.geo.acc} m` : 'no location'}</td><td></td>`;
+    tr.innerHTML = `<td>${new Date(c.t).toLocaleTimeString()}</td><td>${c.freq?.toFixed(4) ?? '—'}</td><td>${r.ok ? Math.round(r.bearing) + '°' : '—'}</td><td>${r.ok ? '±' + Math.round(r.width / 2) + '°' : r.why}</td><td>${c.geo ? `±${esc(c.geo.acc)} m` : 'no location'}</td><td></td>`;
     const x = document.createElement('button'); x.type = 'button'; x.textContent = '×'; x.title = 'Remove'; x.addEventListener('click', () => { state.captures.splice(i, 1); renderBearings(); chart.dirty = true; });
     tr.children[5].appendChild(x); tb.appendChild(tr);
   });
@@ -809,11 +832,11 @@ setInterval(() => {
 }, 200);
 
 // CW identification: a callsign decoded while tuned pins and labels that channel
-function noteDecoded(text = cwText.tone) {
+function noteDecoded(text) {
   const f = state.fox?.state.freq; if (f == null) return;
   const tail = text.slice(-60), calls = findCallsigns(tail); if (!calls.length) return;
   const call = calls[calls.length - 1];
-  if (state.lastId && state.lastId.call === call && Math.abs(state.lastId.f - f) < 1e-6 && Date.now() - state.lastId.t < 60000) return;
+  if (state.lastId && state.lastId.call === call && Math.abs(state.lastId.f - f) < SAME_CH && Date.now() - state.lastId.t < 60000) return;
   state.lastId = { call, f, t: Date.now() };
   board.pin(f, { id: call, label: 'ID' }); board.identify(f, call);
   con.dim(`ID: ${call} on ${f.toFixed(4)} MHz`); seekStatus(`${f.toFixed(4)} MHz identified as ${call}`);
@@ -835,7 +858,8 @@ $('recBtn').addEventListener('click', () => recorder.on ? recorder.stop() : reco
 $('recReadingsBtn').addEventListener('click', () => download(`fox-readings-${stamp()}.csv`, recorder.readingsCsv()));
 $('recScansBtn').addEventListener('click', () => download(`fox-scans-${stamp()}.csv`, recorder.scansCsv()));
 $('recJsonBtn').addEventListener('click', () => download(`fox-session-${stamp()}.json`, sessionBlob(recorder, { app: APP_VERSION, device: state.fox?.ident.version || null, band: state.fox?.state.band || null, settings: { ...settings }, board: board.serialize(), bearings: state.captures.map(c => ({ ...c.serialize(), label: c.label })) })));
-$('recClearBtn').addEventListener('click', () => recorder.clear());
+const unsaved = () => !state.replaying && recorder.count() > savedCount;
+$('recClearBtn').addEventListener('click', () => { if (!unsaved() || confirm('This recording has not been saved. Delete it?')) recorder.clear(); });
 $('recJsonBtn').addEventListener('click', markSaved);
 $('recReadingsBtn').addEventListener('click', () => { if (!recorder.scans.length) markSaved(); }); $('recScansBtn').addEventListener('click', () => { if (!recorder.readings.length) markSaved(); });
 
@@ -848,8 +872,9 @@ const fmtClock = t => new Date(t).toLocaleTimeString();
 replay.onEvent = ev => { if (ev.kind === 'reading') takeSample(ev.t, ev.rssi, ev.f); else acceptScan({ ...ev, ms: 0 }); };
 replay.onPos = (t, i, n) => { clipSlider.value = i; clipPos.textContent = n ? `${fmtClock(t)} · ${i} / ${n}` : 'live'; };
 replay.onEnd = () => { $('clipPlayBtn').textContent = 'Play'; $('clipPlayBtn').setAttribute('aria-pressed', 'false'); };
+let liveAtten = null;   // the attenuator in line on this bench, while a session shows its own
 function enterReplay(name) {
-  stopLive(); stopScanLoop(); stopSeek(); state.cycle = createCycleTracker();
+  stopLive(); stopScanLoop(); stopSeek(); state.cycle = createCycleTracker(); state.trend.reset(); state.lastId = null;
   state.replaying = true; document.body.classList.add('replaying'); $('replayBadge').hidden = false; $('sessName').textContent = name;
   state.samples = []; state.events = []; state.max = -1; state.scan = null; state.rows = []; state.rowsF = null;
   clipSlider.disabled = false; clipSlider.max = replay.events.length; $('clipPlayBtn').disabled = false; $('clipExitBtn').disabled = false;
@@ -858,7 +883,9 @@ function enterReplay(name) {
   loadFromStart = false; showStart();
 }
 function exitReplay() {
-  replay.stop(); state.replaying = false; document.body.classList.remove('replaying'); $('replayBadge').hidden = true; $('sessName').textContent = 'A loaded session replays into the windows; the fox is left alone.';
+  replay.stop(); state.replaying = false; state.trend.reset(); state.lastId = null; { const f = state.fox?.state.freq; state.cycle = (f != null && board.get(f)?.cycle) || createCycleTracker(); }   // what was learned from the file is not live
+  if (liveAtten != null) { settings.attenDb = liveAtten; liveAtten = null; saveSettings(); applyAtten(); }
+  document.body.classList.remove('replaying'); $('replayBadge').hidden = true; $('sessName').textContent = 'A loaded session replays into the windows; the fox is left alone.';
   state.samples = []; state.events = []; state.max = -1; state.scan = null; state.rows = []; state.rowsF = null;
   clipSlider.disabled = true; clipSlider.value = 0; clipSlider.max = 0; $('clipPlayBtn').disabled = true; $('clipExitBtn').disabled = true; clipPos.textContent = 'live';
   $('clipPlayBtn').textContent = 'Play'; $('clipPlayBtn').setAttribute('aria-pressed', 'false'); chart.dirty = true;
@@ -867,13 +894,14 @@ $('sessLoadBtn').addEventListener('click', async () => {
   const text = await pickFile(); if (!text) return;
   try {
     const sess = parseSession(text);
-    recorder.stop(); recorder.load(sess);
+    if (!sess.readings.length && !sess.scans.length) throw new Error('the session has no readings or scans');
+    if (unsaved() && !confirm('The recording on this page has not been saved, and the session would replace it. Load it anyway?')) return;
+    recorder.stop(); recorder.load(sess); markSaved();
     const n = replay.load(sess.readings, sess.scans);
-    if (!n) throw new Error('the session has no readings or scans');
-    if (sess.meta.settings?.attenDb != null) { settings.attenDb = sess.meta.settings.attenDb; applyAtten(); }
+    if (sess.meta.settings?.attenDb != null) { if (!state.replaying) liveAtten = settings.attenDb; settings.attenDb = Number(sess.meta.settings.attenDb) || 0; applyAtten(); }
     if (sess.meta.board?.length) board.restore(sess.meta.board);
     // the event's channels and the wiring travel with the session; channels merge into what this device has
-    if (sess.meta.settings?.channels?.length) { const list = channels(); let added = 0; for (const c of sess.meta.settings.channels) if (Number.isFinite(c.f) && !list.some(x => Math.abs(x.f - c.f) < 1e-6)) { list.push({ label: c.label || '', f: c.f }); added++; } if (added) { saveChannels(list); con.dim(`session: ${added} event channel${added === 1 ? '' : 's'} added`); } }
+    if (sess.meta.settings?.channels?.length) { const list = channels(); let added = 0; for (const c of sess.meta.settings.channels) if (Number.isFinite(c.f) && !list.some(x => Math.abs(x.f - c.f) < SAME_CH)) { list.push({ label: c.label || '', f: c.f }); added++; } if (added) { saveChannels(list); con.dim(`session: ${added} event channel${added === 1 ? '' : 's'} added`); } }
     for (const k of ['wireAudioIn', 'wireAudioOut']) if (typeof sess.meta.settings?.[k] === 'boolean') settings[k] = sess.meta.settings[k];
     saveSettings(); applyWires();
     // carrier edges (SQ wire or quieting) into the board's trackers, so the countdown comes back with the session
@@ -910,7 +938,7 @@ function morseEstimate() { const fox = state.fox, t = $('morseText').value.trim(
 $('morseText').addEventListener('input', morseEstimate);
 $('txArm').addEventListener('change', async () => {
   const fox = state.fox; if (!fox) return;
-  try { if ($('txArm').checked) { await fox.arm(); txNote('armed: the Key, Morse and beacon controls are live'); startTxPoll(); } else { await fox.disarm(); txNote('disarmed'); stopTxPoll(); } }
+  try { if ($('txArm').checked) { await fox.arm(); txNote('armed: the Key, Morse and beacon controls are live'); startTxPoll(); } else { if (state.air) await fox.cancel(); await fox.disarm(); txNote('disarmed'); stopTxPoll(); } }
   catch (e) { txErr(e); $('txArm').checked = false; }
   applyTx();
 });
@@ -925,14 +953,16 @@ for (const [id, send] of [['txPower', (f, v) => f.power(v)], ['txWpm', (f, v) =>
 // hold-to-key: press sends tx on 10, release sends tx off; the firmware's own 10 s deadline is the backstop
 const keyBtn = $('keyBtn');
 let keyHeld = false;
-keyBtn.addEventListener('pointerdown', async e => {
-  if (keyBtn.disabled) return; keyBtn.setPointerCapture(e.pointerId); keyHeld = true;
+keyBtn.addEventListener('pointerdown', e => { if (!keyBtn.disabled) { keyBtn.setPointerCapture(e.pointerId); keyPress(); } });
+async function keyPress() {
+  if (keyBtn.disabled || keyHeld) return; keyHeld = true;
   stopLive(); stopScanLoop(); stopSeek();
   try { const left = await onAir('key', () => state.fox.keyOn(10)); keyBtn.setAttribute('aria-pressed', 'true'); keyBtn.textContent = 'KEYED — release to stop'; state.keyed = true; showTxTag(); $('keyTimer').textContent = `${left.toFixed(0)} s max`; if (!keyHeld) keyLook(); }
   catch (err) { txErr(err); keyHeld = false; }
-});
+}
 const keyRelease = async () => { if (!keyHeld) return; keyHeld = false; try { await state.fox.keyOff(); } catch (err) { txErr(err); } state.keyed = false; keyLook(); applyTx(); };
 function keyLook() { keyBtn.setAttribute('aria-pressed', 'false'); keyBtn.textContent = 'Hold to key'; $('keyTimer').textContent = ''; }
+holdByKeyboard(keyBtn, keyPress, keyRelease);
 keyBtn.addEventListener('pointerup', keyRelease); keyBtn.addEventListener('pointercancel', keyRelease); keyBtn.addEventListener('lostpointercapture', keyRelease);
 // one stop for everything that keys: held key, Morse, pulses, beacon, picture
 $('txStopBtn').addEventListener('click', async () => {
@@ -967,7 +997,7 @@ $('keytestBtn').addEventListener('click', async () => {
   catch (e) { $('keytestNote').textContent = e.message; txErr(e); }
   applyTx();
 });
-$('toneBtn').addEventListener('click', async () => { stopLive(); stopSeek(); state.fox?.cancel(); try { $('toneBtn').disabled = true; txNote(await onAir('test tone', () => state.fox.tone(800, 500))); } catch (e) { txErr(e); } finally { $('toneBtn').disabled = !state.fox?.state.armed; } });
+$('toneBtn').addEventListener('click', async () => { stopLive(); stopScanLoop(); stopSeek(); state.fox?.cancel(); try { $('toneBtn').disabled = true; txNote(await onAir('test tone', () => state.fox.tone(800, 500))); } catch (e) { txErr(e); } finally { $('toneBtn').disabled = !state.fox?.state.armed; } });
 $('morseBtn').addEventListener('click', async () => {
   const fox = state.fox, text = $('morseText').value.trim(); if (!fox || !text) return;
   stopLive(); stopScanLoop(); stopSeek();
@@ -1004,7 +1034,7 @@ function sstvTxEnable() {
   $('sstvStopBtn').disabled = !sstvTx.busy;
   if (fox && fox.state.txAvailable && (fox.ident.build?.[1] ?? 0) < 5) sstvTxNote('needs firmware 0.5.0 (`mic line`); install it from the Firmware section');
 }
-async function sstvOutputs() { try { const outs = await listOutputs(); const sel = $('sstvOut'), keep = sel.value; sel.innerHTML = '<option value="">Default output</option>' + outs.map(o => `<option value="${o.id}">${o.label}</option>`).join(''); sel.value = outs.some(o => o.id === keep) ? keep : ''; } catch {} }
+async function sstvOutputs() { try { const outs = await listOutputs(); const sel = $('sstvOut'), keep = sel.value; sel.innerHTML = '<option value="">Default output</option>' + outs.map(o => `<option value="${esc(o.id)}">${esc(o.label)}</option>`).join(''); sel.value = outs.some(o => o.id === keep) ? keep : ''; } catch {} }
 function sstvTxRender() {
   const mode = SSTV_MODES[parseInt($('sstvTxMode').value, 10)]; sstvTx.mode = mode; sstvTx.samples = null;
   const cv = $('sstvTxPreview'); cv.width = mode.width; cv.height = mode.height;
@@ -1034,6 +1064,7 @@ $('sstvSendBtn').addEventListener('click', async () => {
   const smp = sstvEncode(), secs = smp.length / 48000;
   let keyed = false;
   try {
+    txHere(); if (state.foxRunning) await fox.rx();   // one transmission at a time: a beacon would key in the middle of the frame's end
     await fox.mic('line');
     await fox.keyOn(Math.min(120, secs + 2)); keyed = true; state.keyed = true; showTxTag(); applyTx();
     await new Promise(r => setTimeout(r, 750));                       // PTT lead, like the Morse path
@@ -1042,7 +1073,7 @@ $('sstvSendBtn').addEventListener('click', async () => {
   } catch (e) { sstvTxNote(e.message, true); con.err('sstv: ' + e.message); }
   finally {
     if (keyed) { try { await fox.keyOff(); } catch {} }
-    try { await fox.mic('pwm'); } catch {}
+    try { await fox.mic('pwm'); } catch { try { await fox.rx(); await fox.mic('pwm'); } catch (e) { con.err('sstv: ' + e.message); } }   // left in line mode, tones and Morse are refused
     state.keyed = false; sstvTx.busy = false; $('sstvTxProgress').hidden = true; applyTx(); sstvTxEnable();
   }
 });
@@ -1055,7 +1086,7 @@ const cwDec = new CwDecoder({ sampleRate: 48000, toneHz: 800, autoTone: true });
 const sstvDec = new SstvDecoder({ sampleRate: 48000 });
 state.audio.cw = cwDec; state.audio.sstv = sstvDec;
 if (!hasAudioCapture()) { $('audioBtn').disabled = true; $('audioInfo').textContent = 'no audio capture in this browser'; }
-async function fillInputs() { const list = await listInputs(); const sel = $('audioDev'); const cur = sel.value; sel.innerHTML = '<option value="">Default input</option>' + list.map(d => `<option value="${d.id}">${d.label}</option>`).join(''); sel.value = cur; }
+async function fillInputs() { const list = await listInputs(); const sel = $('audioDev'); const cur = sel.value; sel.innerHTML = '<option value="">Default input</option>' + list.map(d => `<option value="${esc(d.id)}">${esc(d.label)}</option>`).join(''); sel.value = cur; }
 fillInputs(); $('audioRefresh').addEventListener('click', fillInputs);
 async function audioPermission() { try { const p = await navigator.permissions.query({ name: 'microphone' }); const t = { granted: 'granted', denied: 'denied — allow the microphone for this site (the lock icon by the address bar), then reload', prompt: 'not asked yet; the browser asks when audio starts' }[p.state] || p.state; $('audioPerm').textContent = t; $('audioPerm').classList.toggle('err', p.state === 'denied'); p.onchange = audioPermission; } catch { $('audioPerm').textContent = 'the browser asks when audio starts'; } }
 audioPermission();
@@ -1147,9 +1178,9 @@ function cwLogChar(ch, src = 'tone') {
   el.scrollTop = el.scrollHeight; $('cwLogBtn').disabled = false;
 }
 /** A line in the decoded log written by the fox itself: one per burst, keyed on the fox's tick, replaced as the burst grows. */
-function cwLogSet(src, ms, text, wpm) {
+function cwLogSet(src, ms, text, wpm, here = true) {
   let line = cwLog.lines.find(l => l.src === src && l.ms === ms);
-  if (!line) { line = { t: Date.now(), last: Date.now(), f: state.fox?.state.freq ?? null, src, ms, hz: 0, wpm, text: '' }; cwLog.lines.push(line); if (cwLog.lines.length > 500) cwLog.lines.shift(); }
+  if (!line) { line = { t: Date.now(), last: Date.now(), f: here ? state.fox?.state.freq ?? null : null, src, ms, hz: 0, wpm, text: '' }; cwLog.lines.push(line); if (cwLog.lines.length > 500) cwLog.lines.shift(); }
   line.text = text; line.last = Date.now(); line.wpm = wpm;
   const el = $('cwLog'), id = `cwl${src}${ms}`; let row = document.getElementById(id);
   if (!row) { row = document.createElement('div'); row.id = id; el.appendChild(row); while (el.children.length > 60) el.removeChild(el.firstChild); }
@@ -1164,9 +1195,9 @@ function cwShow() {
   $('cwSaveBtn').disabled = !(cwText.tone || cwText.carrier);
   const last = cwText.tone.trimEnd().length >= cwText.carrier.trimEnd().length ? cwText.tone : cwText.carrier; $('hCwText').textContent = last.slice(-80);
 }
-cwDec.onText = ch => { cwLogChar(ch, 'tone'); cwText.tone = (cwText.tone + ch).slice(-2000); cwShow(); if (ch === ' ') noteDecoded(cwText.tone); };
+cwDec.onText = ch => { cwLogChar(ch, 'tone'); cwText.tone = (cwText.tone + ch).slice(-2000); idText.tone = (idText.tone + ch).slice(-60); cwShow(); if (ch === ' ') noteDecoded(idText.tone); };
 const carrierDec = new CwTiming({ blockMs: 20 });
-carrierDec.onText = ch => { cwLogChar(ch, 'carrier'); cwText.carrier = (cwText.carrier + ch).slice(-2000); cwShow(); if (ch === ' ') noteDecoded(cwText.carrier); };
+carrierDec.onText = ch => { cwLogChar(ch, 'carrier'); cwText.carrier = (cwText.carrier + ch).slice(-2000); idText.carrier = (idText.carrier + ch).slice(-60); cwShow(); if (ch === ' ') noteDecoded(idText.carrier); };
 carrierDec.onElement = e => { const el = $('cwElements'); el.textContent = (el.textContent + (e === ' ' ? ' ' : e === '/' ? ' / ' : e)).slice(-400); };
 cwDec.onElement = e => { const el = $('cwElements'); el.textContent = (el.textContent + (e === ' ' ? ' ' : e === '/' ? ' / ' : e)).slice(-400); };
 $('cwTone').addEventListener('change', () => { cwDec.toneHz = parseInt($('cwTone').value, 10) || 800; cwDec.homeHz = cwDec.toneHz; });
@@ -1257,6 +1288,7 @@ $('fwInstallBtn').addEventListener('click', async () => {
     // the board may be sitting in the raw REPL: leave it (Ctrl+B) and reboot (Ctrl+D) so whatever code.py is there runs
     try { await link._write('\x02'); await new Promise(r => setTimeout(r, 150)); await link._write('\x04'); await new Promise(r => setTimeout(r, 2500)); link._take(); } catch {}
     if (opened) { try { await link.close(); } catch {} }
+    else if (!state.fox && !wasDemo) { try { await link.close(); } catch {} applyModel(); setStatus('Not connected', ''); }   // installed, but it did not answer: free the port so Connect can try again
     else if (state.fox) { try { await state.fox.identify(); applyModel(); } catch (e2) { con.err('the fox did not come back after the failed install: ' + e2.message); await disconnect(true); } }
   } finally { btn.disabled = false; setTimeout(() => { $('fwProgress').hidden = true; }, 1500); }
 });
@@ -1266,6 +1298,7 @@ async function sendManual(cmd) {
   if (!state.fox) { con.err('not connected'); return; }
   if (/\x03/.test(cmd)) { con.err('Ctrl+C is never sent: it would drop the fox to the REPL'); return; }
   const air = state.fox.state.armed && /^(morse|tone|keytest)\s/i.exec(cmd);
+  if (/^(tx\s+on|fox\s+start)\b/i.test(cmd)) { try { txHere(); } catch (e) { con.err(e.message); return; } }
   try { await (air ? onAir(air[1].toLowerCase(), () => state.fox.raw(cmd, 130000)) : state.fox.raw(cmd)); if (/^(band|callsign|tune|bw|squelch|volume|tx|fox|power|wpm|foxmsg|foxdelay|rx|sq|keying|decode|inputs|mic)\b/i.test(cmd)) { await state.fox.info(); applyModel(); } } catch (e) { con.err(e.message); }
 }
 

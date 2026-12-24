@@ -63,6 +63,7 @@ export class ShellLink {
   commandBinary(cmd, n, opts) { return this._serial(() => this._commandBinary(cmd, n, opts)); }
 
   async _command(cmd, { timeoutMs = 6000, settleMs = 40, quiet = false, requireEcho = false, terminators = [] } = {}) {
+    if (this.closed) throw new Error('the port is closed');
     await this._flush();
     if (this.onTx && !quiet) this.onTx(cmd);
     const t0 = performance.now();
@@ -88,6 +89,7 @@ export class ShellLink {
         break;
       }
       const got = await this._wait(Math.max(10, timeoutMs - (performance.now() - last)));
+      if (this.closed) throw new Error('the port is closed');   // nobody is going to answer: do not sit out the timeout
       if (got) last = performance.now();
       else if (performance.now() - last >= timeoutMs) throw new Error(`no "${PROMPT}" prompt after "${cmd}" (${timeoutMs} ms)`);
     }
@@ -160,6 +162,6 @@ export class ShellLink {
   /** Transport info for diagnostics. */
   info() { return 'n/a'; }
   async open() {}
-  async close() { this.closed = true; }
+  async close() { this.closed = true; this.waiter?.(); }
   async _write(_s) { throw new Error('ShellLink._write not implemented'); }
 }

@@ -12,7 +12,7 @@ test('a paired simulated beacon pins the receiver on its channel while keyed, an
   const quiet = await A.rssi(); assert.ok(quiet.rssi < 60, `quiet ${quiet.rssi}`);
   await B.arm(); await B.keyOn(2);
   const loud = await A.rssi(); assert.ok(loud.rssi > 200, `keyed ${loud.rssi}`);
-  await B.tune(146.65);                                 // 50 kHz away: out of the receiver's passband
+  await B.keyOff(); await B.tune(146.65); await B.keyOn(2);   // 50 kHz away: out of the receiver's passband
   const off = await A.rssi(); assert.ok(off.rssi < 60, `off-channel ${off.rssi}`);
   await B.rx();
   await B.tune(146.6); const after = await A.rssi(); assert.ok(after.rssi < 60, `unkeyed ${after.rssi}`);

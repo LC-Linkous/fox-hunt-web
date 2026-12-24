@@ -25,7 +25,7 @@ changes here changes in both.
 | Reply starts with | Meaning |
 |---|---|
 | `usage:` | the arguments were wrong; nothing changed |
-| `error:` | the module refused, is not responding, or a setting is missing; nothing changed |
+| `error:` | the module refused, is not responding, or a setting is missing; nothing changed. The one exception is `error: transmit stopped: …`, which arrives unasked when a beacon fails on the board |
 | `name?` | `name` is not a command in this build |
 | anything else | success; the reply is the answer |
 
@@ -81,7 +81,9 @@ No argument: prints the current receive frequency. With an argument:
 retunes (bandwidth and squelch unchanged, no CTCSS/CDCSS) and prints the
 frequency as programmed. Refused outside the set band's range (134–174
 and/or 400–480 MHz); the page further narrows this to the amateur
-allocations by default.
+allocations by default. Refused while keyed or while the beacon runs,
+as are `band` and `scan`: a beacon stays where it was started. If the module
+does not confirm, the old frequency stands and the reply is an error.
 
 ### `rssi [count]`
 No argument: one line, the module's RSSI byte (0–255), or `-1` if the
@@ -135,7 +137,7 @@ The carrier edges seen since the last `events`, oldest first, then clears
 them. First line `now {ticks_ms} carrier|quiet` gives the fox's own
 millisecond tick and the live level; each following line is
 `{ticks_ms} 1|0` (1 = carrier began, 0 = carrier ended). The fox keeps
-the last 64 edges; poll at least once a minute during a busy hunt. Ticks
+the last 128 edges; poll at least once a minute during a busy hunt. Ticks
 are the fox's milliseconds since boot (`supervisor.ticks_ms()`, corrected
 so they never wrap) and have nothing to do with wall time; the host
 subtracts the `now` line from its own clock. Refused with `error:` while
@@ -168,8 +170,8 @@ estimate), then one line per burst whose text changed since the last call:
 
 ### `inputs [usb|ble|both]` (firmware 0.6.0+)
 Which consoles the fox reads. Persisted. `ble` and `both` are accepted and
-stored but do nothing until a build with a Bluetooth console exists (`info`
-reports `ble: no`); `usb` is always honoured so a fox cannot be locked out.
+stored but do nothing until a build with a Bluetooth console exists (the
+reply says so); `usb` is always honoured so a fox cannot be locked out.
 
 ## Transmit
 
@@ -184,8 +186,10 @@ Gated three ways, all in the firmware:
    reboot; the board always boots in receive, unarmed.
 
 On top of that every key-down has a deadline (`tx on` default 10 s, cap
-60 s; `morse` and `fox` key for the air time of the text plus 2 s) and the
-main loop unkeys at the deadline regardless of what the host does. The
+120 s; `morse` and `fox` key for the air time of the text plus 2 s, and text
+that would not fit in 120 s is refused). The main loop and every command that
+waits unkey at the deadline regardless of what the host does. The board also
+refuses to key until the module has confirmed the frequency on show. The
 page never relies on itself to unkey.
 
 Replies during a transmission: `morse` and `tone` are blocking; the reply
@@ -194,10 +198,10 @@ text length and WPM. A byte arriving during `morse` aborts it at the next
 element (the reply is `aborted`), so a human at a terminal can stop it with
 Enter; the page never sends anything while one of its own commands is
 pending. A beacon (`fox start`) cycle is different: its Morse is stepped
-from the main loop, so the shell keeps answering `info`, `tx`, `fox`, `rssi`
-and the rest while a cycle is on the air (the page polls `tx` and `fox` once
-a second), and `fox stop`, `tx off`, `tx disarm` or `rx` end the cycle at
-the next element.
+from the main loop, so the shell keeps answering `info`, `tx`, `fox` and the
+rest (`rssi` is refused while keyed) while a cycle is on the air (the page polls `tx` and `fox` once
+a second), and `fox stop`, `tx off`, `tx disarm` or `rx` end the beacon at
+once (`tx off` ended only the cycle before 0.6.3).
 
 ### `tx`
 `disabled`, `off`, `armed`, or `on 4.2` (seconds left on the current key-down).

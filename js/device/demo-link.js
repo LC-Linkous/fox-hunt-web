@@ -49,15 +49,16 @@ export class DemoLink extends ShellLink {
     return out;
   }
   async open() {
-    if (this.resetOnOpen) this._send(this.enc.encode(`\r\nfoxhunt 0.6.2 xiao-esp32c3 sa868-${this.band || 'unset'}\r\nSA868 ready, receiving on ${this.freq.toFixed(4)} MHz (${this.band})\r\nreceive only: PTT is held high. type help.\r\nch> `), 400);
+    if (this.resetOnOpen) this._send(this.enc.encode(`\r\nfoxhunt 0.6.3 xiao-esp32c3 sa868-${this.band || 'unset'}\r\nSA868 ready, receiving on ${this.freq.toFixed(4)} MHz (${this.band})\r\nreceive only: PTT is held high. type help.\r\nch> `), 400);
   }
   info() { return 'demo'; }
-  async close() { this.closed = true; this._foxStop(); AIR.delete(this); }
+  async close() { this.closed = true; this.waiter?.(); this._foxStop(); AIR.delete(this); }
 
   // ---- transmit simulation ------------------------------------------------
   _keyed() { return this.keyedUntil > Date.now(); }
   _keyedAt(at) { return this.keyedFrom <= at && at < this.keyedUntil; }
   _unkey() { this.keyedUntil = 0; }
+  _busyTx() { return this.foxRunning ? 'error: beacon running; send `fox stop` first' : this._keyed() ? 'error: keyed; send `tx off` first' : ''; }
   _txWhy() {
     if (!this.txEnabled) return 'transmit commands are not enabled in this firmware build (TX_ENABLED is False)';
     if (this.callsign === 'N0CALL') return 'no callsign stored; set one with `callsign` first';
@@ -70,6 +71,7 @@ export class DemoLink extends ShellLink {
     for (const w of text.toUpperCase().split(/\s+/)) { for (const c of w) { const m = MORSE[c]; if (m) for (const k of m) units += (k === '.' ? 1 : 3) + 1; units += 2; } units += 4; }
     return units * unit + 0.95;
   }
+  _tooLong(text) { const s = this._morseSeconds(text) + 2; return s <= 120 ? '' : `error: ${Math.floor(s)} s on the air at ${this.wpm} wpm is longer than the 120 s key-down limit; shorten it or raise \`wpm\``; }
   _foxStop() { this.foxRunning = false; if (this.foxTimer) { clearTimeout(this.foxTimer); this.foxTimer = null; } this._unkey(); }
   _foxSchedule(ms) {
     if (this.foxTimer) clearTimeout(this.foxTimer);
@@ -133,9 +135,9 @@ export class DemoLink extends ShellLink {
     const needBand = () => { if (this.band) return false; body = 'error: module band not set; send `band vhf|uhf|dual` first'; return true; };
     switch (lc) {
       case '': break;
-      case 'version': body = `foxhunt 0.6.2 xiao-esp32c3 sa868-${this.band || 'unset'}`; break;
+      case 'version': body = `foxhunt 0.6.3 xiao-esp32c3 sa868-${this.band || 'unset'}`; break;
       case 'info': body = [
-        'firmware: foxhunt 0.6.2', 'board: xiao-esp32c3', `module: sa868-${this.band || 'unset'} connected`,
+        'firmware: foxhunt 0.6.3', 'board: xiao-esp32c3', `module: sa868-${this.band || 'unset'} connected`,
         'module_version: +VERSION:SA868S-VHF/UHF_V1.6 (demo)', `band: ${this.band || 'unset'}`, `bands: ${this._bandText()}`,
         `callsign: ${this.callsign}`, `freq: ${this.freq.toFixed(4)}`, `bw: ${this.bw}`, `squelch: ${this.squelch}`, `volume: ${this.volume}`,
         'rssi_cmd: AT+RSSI?', 'nvm: yes', `ptt: ${this._keyed() ? `TX keyed ${((this.keyedUntil - Date.now()) / 1000).toFixed(1)} s left` : 'rx'}`, `tx: ${this.txEnabled ? 'available' : 'disabled'}`,
@@ -146,6 +148,7 @@ export class DemoLink extends ShellLink {
         if (!a.length) { body = this.band || 'unset'; break; }
         const w = a[0].toLowerCase();
         if (!BANDS[w]) { body = 'usage: band vhf|uhf|dual'; break; }
+        if (this._busyTx()) { body = this._busyTx(); break; }
         const changed = w !== this.band; this.band = w;
         if (changed || !this._inBand(this.freq)) this.freq = DEFAULT_FREQ[w];
         body = w; break; }
@@ -153,6 +156,7 @@ export class DemoLink extends ShellLink {
         if (!a.length) { body = this.callsign; break; }
         const cs = a[0].toUpperCase();
         if (cs.length > 16 || !/^[A-Z0-9/]+$/.test(cs)) { body = 'usage: callsign {A-Z 0-9 /, up to 16}'; break; }
+        if (!/[0-9]/.test(cs) || !/[A-Z]/.test(cs)) { body = 'usage: callsign with at least a letter and a digit'; break; }
         this.callsign = cs; body = cs; break; }
       case 'tune': {
         if (!a.length) { body = this.freq.toFixed(4); break; }
@@ -160,10 +164,12 @@ export class DemoLink extends ShellLink {
         const f = parseFloat(a[0]);
         if (!Number.isFinite(f)) { body = 'usage: tune {MHz}'; break; }
         if (!this._inBand(f)) { body = `error: ${f.toFixed(4)} MHz is outside ${this._bandText()}`; break; }
+        if (this._busyTx()) { body = this._busyTx(); break; }
         this.freq = f; body = f.toFixed(4); delay = 40; break; }
       case 'rssi': {
         let n = 1;
         if (a.length) { n = parseInt(a[0], 10); if (!Number.isFinite(n)) { body = 'usage: rssi [count]'; break; } if (n < 1 || n > 200) { body = 'usage: rssi [1..200]'; break; } }
+        if (this._keyed()) { body = 'error: keyed; there is nothing to hear'; break; }
         if (n === 1) { body = String(this.rssiAt(this.freq)); delay = 30; break; }
         // the real firmware prints as it goes; here the lines are precomputed and the delay covers the burst
         const L = []; const start = Date.now();
@@ -176,6 +182,7 @@ export class DemoLink extends ShellLink {
         if (![st, sp, step].every(Number.isFinite)) { body = 'usage: scan {start_MHz} {stop_MHz} {step_kHz}'; break; }
         if (step <= 0 || sp < st) { body = 'usage: start <= stop, step > 0'; break; }
         if (!this._inBand(st) || !this._inBand(sp)) { body = `error: range is outside ${this._bandText()}`; break; }
+        if (this._busyTx()) { body = this._busyTx(); break; }
         const count = Math.round((sp - st) / (step / 1000)) + 1;
         if (count > 128) { body = `error: ${count} channels; the limit is 128`; break; }
         const L = []; const start = Date.now();
@@ -230,7 +237,7 @@ export class DemoLink extends ShellLink {
         if (w === 'arm') { if (this.callsign === 'N0CALL') { body = 'error: no callsign stored; set one with `callsign` first'; break; } this.armed = true; body = 'armed'; }
         else if (w === 'disarm') { this.armed = false; this._foxStop(); body = 'off'; }
         else if (w === 'on') { const why = this._txWhy(); if (why) { body = 'error: ' + why; break; } let secs = 10; if (a[1] != null) { secs = parseFloat(a[1]); if (!Number.isFinite(secs)) { body = 'usage: tx on [seconds]'; break; } } if (secs > 120) { body = 'usage: tx on [1..120]'; break; } secs = Math.max(0.1, secs); this.keyedFrom = Date.now(); this.keyedUntil = Date.now() + secs * 1000; this.txLog.push({ t: Date.now(), kind: 'key', secs }); body = `on ${secs.toFixed(1)}`; }
-        else if (w === 'off') { this._unkey(); body = 'off'; }
+        else if (w === 'off') { this._foxStop(); body = 'off'; }
         else body = 'usage: tx [arm|disarm|on [s]|off]';
         break; }
       case 'tone': {
@@ -244,6 +251,7 @@ export class DemoLink extends ShellLink {
         if (!a.length) { body = 'usage: morse {text}'; break; }
         const text = a.join(' '); if (text.length > 64) { body = 'usage: morse text up to 64 characters'; break; }
         const why = this._txWhy(); if (why) { body = 'error: ' + why; break; }
+        if (this._tooLong(text)) { body = this._tooLong(text); break; }
         const s = this._morseSeconds(text); this.txLog.push({ t: Date.now(), kind: 'morse', text, s });
         this.keyedFrom = Date.now(); this.keyedUntil = Date.now() + Math.min(2000, s * 100);
         body = `sent ${s.toFixed(1)}`; delay = Math.min(2000, s * 100); break; }   // 1/10 of real time
@@ -254,7 +262,7 @@ export class DemoLink extends ShellLink {
       case 'fox': {
         if (!a.length) { body = `${this.foxRunning ? 'running' : 'stopped'} ${this.foxCycles} ${this.foxRunning ? Math.max(0, Math.round((this.foxNext - Date.now()) / 1000)) : 0}`; break; }
         const w = a[0].toLowerCase();
-        if (w === 'start') { const why = this._txWhy(); if (why) { body = 'error: ' + why; break; } this.foxRunning = true; this.foxCycles = 0; this._foxSchedule(0); body = 'running'; }
+        if (w === 'start') { const why = this._txWhy(); if (why) { body = 'error: ' + why; break; } if (this._tooLong(`${this.callsign} ${this.foxmsg}`)) { body = this._tooLong(`${this.callsign} ${this.foxmsg}`); break; } this.foxRunning = true; this.foxCycles = 0; this._foxSchedule(0); body = 'running'; }
         else if (w === 'stop') { const n = this.foxCycles; this._foxStop(); body = `stopped ${n}`; }
         else body = 'usage: fox [start|stop]';
         break; }

@@ -115,9 +115,30 @@ class FoxdiagStops(unittest.TestCase):
             finally:
                 S.rx.con.link.read = read
         self.fd.RUN['rssi'] = lost
-        self.assertEqual(self.fd.main(['--sim', 'rssi', 'probe', '--out', self.out]), 0)
+        self.assertEqual(self.fd.main(['--sim', 'rssi', 'probe', '--out', self.out]), 1, 'a script around it can tell')
         s = self.summary()
         self.assertIn('port lost', s['tests']['rssi']['error']); self.assertIn('version', s['tests']['probe']['rx'])
+
+    def test_the_foxes_are_left_as_they_were_found(self):
+        state = {}
+        close = self.fd.Session.close
+        def spy(S):
+            foxes = [f for f in (S.tx, S.rx) if f]; closers = [f.con.close for f in foxes]
+            for f, c in zip(foxes, closers):
+                f.con.close = lambda f=f, c=c: (state.__setitem__(f.name, dict(f.refresh())), c())
+            state['found'] = {k: dict(v) for k, v in S.found.items()}
+            close(S)
+        self.fd.Session.close = spy
+        try:
+            self.assertEqual(self.fd.main(['--sim', 'rssi', 'noise', 'morse', '--seconds', '12', '--wpm', '20', '--squelch', '5', '--freq', '146.6', '--out', self.out]), 0)
+        finally:
+            self.fd.Session.close = close
+        for name in ('rx', 'tx'):
+            for k in ('freq', 'squelch', 'wpm', 'keying', 'foxmsg', 'power', 'decode'):
+                self.assertEqual(state[name].get(k), state['found'][name].get(k), '%s %s' % (name, k))
+        self.assertEqual(state['tx']['armed'], 'no')
+        r = self.summary()['tests']['rssi']['carrier_low']
+        self.assertGreater(r['min'], 100, 'no reading labelled carrier was taken without one')
 
 
 if __name__ == '__main__':

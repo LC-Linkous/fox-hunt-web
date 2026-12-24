@@ -1,5 +1,52 @@
 # Changelog
 
+## v0.17.2 — second audit, firmware 0.6.3
+
+**Reflash both foxes** (Setup → Install). A second reviewer went over the page
+and the firmware from scratch; the firmware simulator now computes with the
+C3's own 30-bit floats and starts its clock where the C3 does.
+
+Firmware 0.6.3
+- **UHF was off by a digit.** CircuitPython keeps about 5.5 digits of a float,
+  so 433.9000 became 433.8999 on the way to the module, and so did about a
+  third of the 70 cm channels. Frequencies are whole numbers now.
+- `tx off` ends a beacon. It came back on the air within milliseconds.
+- The key-down limit holds during every command: `tx on 1` followed by
+  `rssi 200` stayed keyed for 20 s, slow Morse for over five minutes. Text too long for
+  one key-down is refused, and `rssi` is refused while keyed.
+- Nothing is keyed until the module has confirmed the frequency shown.
+- `tune`, `band` and `scan` are refused while the beacon runs. A `tune` the
+  module refused no longer counts as tuned.
+- Long Morse keeps its speed; a beacon that is cut off still pauses.
+
+Hunting
+- A fox that got much weaker (220 to 90: an attenuator, a corner) went unheard
+  for minutes, with the page saying it was quiet. It is heard at its next
+  burst, and COLDER is said.
+- The countdown went on promising bursts after the fox had stopped. After two
+  missed ones it says the fox is silent.
+- Changing the attenuator starts warmer / colder over.
+- Listening again in the middle of a burst no longer invents a start time, and
+  a channel left while its fox was on is not "ON AIR" for ever.
+- Seek stops, once, at a fox that never pauses. Tuning by hand ends Seek.
+- A callsign decoded on one channel could be pinned to the next.
+- A bearing taken while the fox paused says so.
+
+The page
+- After a beacon, a listening fox connected to the same page never received.
+- Transmitting outside the amateur allocations is refused while that box is ticked.
+- Disarm stops Morse at once. A picture sent during a beacon left the board
+  unable to send tones.
+- Bandwidth, squelch and audio level show what the board has.
+- Session files: labels in one could run script in the page; the attenuation
+  was lost on loading; an unsaved recording was replaced without asking; the
+  file's attenuator stayed set afterwards.
+- Hold to key and Hold to capture work from the keyboard. Mark north no longer
+  freezes the heading when the compass is off.
+
+`foxdiag` 0.1.2 puts the foxes back as it found them (power always low), stops
+reading when the carrier does, and exits with 1 when a measurement failed.
+
 ## v0.17.1 — audit: the page against the real firmware
 
 Page only: firmware stays **0.6.2**. The page was run against

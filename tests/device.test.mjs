@@ -14,7 +14,7 @@ test('identify: a dual-band fox', async () => {
   const fox = await connected();
   assert.equal(fox.model, 'sa868-dual');
   assert.equal(fox.ident.board, 'xiao-esp32c3');
-  assert.deepEqual(fox.ident.build, [0, 6, 2]);
+  assert.deepEqual(fox.ident.build, [0, 6, 3]);
   assert.ok(fox.bandSet);
   assert.equal(fox.state.freq, 146.565);
   assert.ok(fox.ident.label.includes('dual-band'));
@@ -35,15 +35,15 @@ test('identify: a fox with no band set, then set it', async () => {
 });
 
 test('identifyDevice parses the version line', () => {
-  const d = identifyDevice('foxhunt 0.6.2 xiao-esp32c3 sa868-dual');
-  assert.deepEqual([d.ok, d.key, d.band, d.build], [true, 'sa868-dual', 'dual', [0, 6, 2]]);
-  assert.equal(identifyDevice('foxhunt 0.6.2 xiao-esp32c3 sa868-unset').key, 'sa868-unset');
+  const d = identifyDevice('foxhunt 0.6.3 xiao-esp32c3 sa868-dual');
+  assert.deepEqual([d.ok, d.key, d.band, d.build], [true, 'sa868-dual', 'dual', [0, 6, 3]]);
+  assert.equal(identifyDevice('foxhunt 0.6.3 xiao-esp32c3 sa868-unset').key, 'sa868-unset');
   assert.equal(identifyDevice('foxdemo 0.3.0 xiao-esp32c3 sa868-vhf').ok, true);   // the pre-rename firmware name
   assert.equal(identifyDevice('tinySA4_v1.4-252').ok, false);
-  assert.equal(identifyDevice('foxhunt 0.6.2 pico sa868-vhf').ok, false);
-  assert.equal(identifyDevice('foxhunt 0.6.2 xiao-esp32c3 sa818-vhf').ok, false);
+  assert.equal(identifyDevice('foxhunt 0.6.3 pico sa868-vhf').ok, false);
+  assert.equal(identifyDevice('foxhunt 0.6.3 xiao-esp32c3 sa818-vhf').ok, false);
   assert.deepEqual(parseVersion('1.10.3'), [1, 10, 3]);
-  assert.ok(buildAtLeast([0, 6, 2], FIRMWARE_FLOOR) && !buildAtLeast([0, 2, 9], FIRMWARE_FLOOR));
+  assert.ok(buildAtLeast([0, 6, 3], FIRMWARE_FLOOR) && !buildAtLeast([0, 2, 9], FIRMWARE_FLOOR));
 });
 
 test('classifyReply follows PROTOCOL.md', () => {
@@ -162,7 +162,7 @@ test('TX: rx stops the beacon and unkeys', async () => {
 test('identify rides out a chip reset on port open (boot banner lands on the first command)', async () => {
   const link = new DemoLink({ band: 'vhf', resetOnOpen: true }); const fox = new Fox(link);
   await link.open(); await fox.identify();
-  assert.equal(fox.model, 'sa868-vhf'); assert.deepEqual(fox.ident.build, [0, 6, 2]);
+  assert.equal(fox.model, 'sa868-vhf'); assert.deepEqual(fox.ident.build, [0, 6, 3]);
   assert.equal(fox.state.freq, 146.565);           // info parsed cleanly after the banner
   assert.equal(await fox.tune(146.52), 146.52);     // and the link is in step afterwards
   await link.close();
@@ -241,4 +241,9 @@ test('decoded: a burst longer than the polling interval is still reported, once,
   for (let i = 0; i < 9; i++) { await new Promise(r => setTimeout(r, 500)); seen.push(...(await fox.decoded()).bursts.map(b => b.ms)); }
   assert.ok(seen.length >= 1, 'a 2 s burst seen by 500 ms polls');
   assert.equal(new Set(seen).size, seen.length, 'each burst reported once');
+});
+
+test('frequencies from firmware before 0.6.3 are put back on their channel', async () => {
+  const { snapMHz } = await import('../js/device/fox.js');
+  assert.deepEqual([433.8999, 433.9124, 146.565, 146.5063, 433.9].map(snapMHz), [433.9, 433.9125, 146.565, 146.5063, 433.9]);
 });

@@ -9,7 +9,7 @@ class Boot(unittest.TestCase):
     def test_boots_in_receive_with_band_unset(self):
         sim = Sim.boot()
         banner = sim.take()
-        self.assertIn('foxhunt 0.6.2 xiao-esp32c3 sa868-unset', sim.one('version'))
+        self.assertIn('foxhunt 0.6.3 xiao-esp32c3 sa868-unset', sim.one('version'))
         self.assertTrue(sim.pin('D3').value, 'PTT must be high (receive) after boot')
         self.assertTrue(sim.pin('D4').value, 'PD high: module awake')
         self.assertTrue(sim.pin('D10').value, 'LED on: module answered')
@@ -45,6 +45,131 @@ class Boot(unittest.TestCase):
         self.assertTrue(sim.one('band xyz').startswith('usage:'))
         self.assertTrue(sim.one('tune 146.5').startswith('error:'))   # band not set
         self.assertEqual(sim.cmd(''), [])
+        sim.stop()
+
+
+class TransmitLimits(unittest.TestCase):
+    """What the radio does when commands and transmissions meet."""
+    def armed(self, *cmds):
+        sim = Sim.boot(tx_enabled=True)
+        for c in ('band vhf', 'callsign w1aw', 'tx arm') + cmds:
+            sim.cmd(c)
+        return sim
+
+    def test_a_waiting_command_does_not_hold_the_carrier_past_its_time(self):
+        sim = self.armed('tx on 1')
+        t0 = sim.clock.ms
+        sim.cmd('at AT+NOSUCH')          # a slow command: the module's answer is waited for
+        sim.module.answer = False
+        sim.cmd('at AT+NOSUCH'); sim.cmd('at AT+NOSUCH')
+        self.assertTrue(sim.pin('D3').value)
+        off = [e for e in sim.pin_log if e[0] == 'D3' and len(e) == 3 and e[2]][-1][1]
+        self.assertLess(off - t0, 1100)
+        sim.stop()
+
+    def test_rssi_is_refused_while_keyed_and_the_beacon_keeps_its_timing(self):
+        sim = self.armed('foxdelay 5', 'fox start'); sim.idle(1500)
+        self.assertTrue(sim.one('rssi 200').startswith('error: keyed'))
+        sim.stop()
+
+    def test_a_beacon_cannot_be_moved_between_cycles(self):
+        sim = self.armed('foxdelay 60', 'fox start'); sim.idle(30000)
+        self.assertTrue(sim.pin('D3').value, 'in the pause')
+        for c in ('tune 146.9', 'band uhf', 'scan 146.5 146.6 25'):
+            self.assertTrue(sim.one(c).startswith('error: beacon running'), c)
+        self.assertEqual(sim.one('tune'), '146.5650')
+        self.assertEqual(sim.one('fox stop'), 'stopped 1')
+        sim.idle(200); self.assertEqual(sim.one('fox'), 'stopped 1 0')
+        self.assertEqual(sim.one('tune 146.9'), '146.9000')
+        sim.stop()
+
+    def test_a_failed_tune_reports_the_frequency_the_module_is_on(self):
+        sim = self.armed(); sim.module.answer = False
+        self.assertTrue(sim.one('tune 146.9').startswith('error:'))
+        self.assertEqual(sim.one('tune'), '146.5650')
+        sim.stop()
+
+    def test_long_morse_keeps_its_speed(self):
+        sim = self.armed('wpm 35', 'foxmsg ' + '1234567890' * 4, 'foxdelay 10')
+        del sim.pin_log[:]
+        sim.cmd('fox start'); sim.idle(35000)
+        on, off = [e[1] for e in sim.pin_log if e[0] == 'D3' and len(e) == 3][:2]
+        nominal = sim.globals['morse_seconds']('W1AW ' + '1234567890' * 4) * 1000
+        self.assertLess(abs((off - on) - nominal), 300)
+        self.assertEqual(sim.one('fox').split()[1], '1')
+        sim.stop()
+
+
+class BoardNumbers(unittest.TestCase):
+    """The C3 keeps 5.5 digits of a float: frequencies must not pass through one."""
+    def test_every_uhf_channel_is_what_was_asked_for(self):
+        sim = Sim.boot(); self.assertEqual(sim.one('band uhf'), 'uhf')
+        self.assertEqual(sim.one('tune'), '433.9000'); self.assertIn('433.9000,433.9000', sim.module.log[-1])
+        for i in range(0, 2400, 37):
+            f = 4200000 + i * 125
+            want = '%d.%04d' % (f // 10000, f % 10000)
+            self.assertEqual(sim.one('tune ' + want), want); self.assertIn(want + ',' + want, sim.module.log[-1])
+        sim.stop()
+
+    def test_scan_lists_exact_channels(self):
+        sim = Sim.boot(); sim.cmd('band uhf')
+        self.assertEqual([l.split()[0] for l in sim.cmd('scan 433.7 433.75 12.5')], ['433.7000', '433.7125', '433.7250', '433.7375', '433.7500'])
+        self.assertEqual([l.split()[0] for l in sim.cmd('scan 433.7 433.72 6.25')], ['433.7000', '433.7063', '433.7125', '433.7188'])
+        sim.stop()
+
+    def test_what_is_not_a_frequency(self):
+        sim = Sim.boot(); sim.cmd('band vhf')
+        for bad in ('abc', '-146.5', '146.5.1', '.', '1e2', '\xb2'):
+            self.assertRegex(sim.one('tune ' + bad), '^(usage|error):', bad)
+        self.assertEqual(sim.one('tune 146'), '146.0000')
+        sim.stop()
+
+
+class NeverOnTheWrongFrequency(unittest.TestCase):
+    armed = TransmitLimits.armed
+
+    def test_a_scan_whose_last_reply_is_lost_comes_back(self):
+        sim = self.armed(); real = sim.module._handle; lost = []
+        def drop(cmd):
+            if cmd.startswith('AT+DMOSETGROUP') and '146.5650' in cmd and not lost:
+                lost.append(cmd); return
+            real(cmd)
+        sim.module._handle = drop
+        sim.cmd('scan 146.4 146.5 25'); self.assertTrue(lost)
+        self.assertAlmostEqual(sim.module.freq, 146.565)
+        sim.stop()
+
+    def test_transmit_is_refused_until_the_module_confirms(self):
+        sim = self.armed(); sim.cmd('at AT+DMOSETGROUP=1,155.0000,155.0000,0000,3,0000'); self.assertAlmostEqual(sim.module.freq, 155.0)
+        self.assertTrue(sim.one('tx on 1').startswith('on')); self.assertAlmostEqual(sim.module.freq, 146.565); sim.cmd('tx off')
+        sim.cmd('at AT+DMOSETGROUP=1,155.0000,155.0000,0000,3,0000'); sim.module.answer = False
+        self.assertIn('did not confirm', sim.one('tx on 1')); self.assertTrue(sim.pin('D3').value)
+        sim.stop()
+
+    def test_tx_off_ends_the_beacon(self):
+        sim = self.armed('fox start'); sim.idle(1500); self.assertFalse(sim.pin('D3').value)
+        self.assertEqual(sim.one('tx off'), 'off'); del sim.pin_log[:]; sim.idle(60000)
+        self.assertEqual([e for e in sim.pin_log if e[0] == 'D3'], []); self.assertTrue(sim.one('fox').startswith('stopped'))
+        sim.stop()
+
+    def test_text_longer_than_a_key_down_is_refused(self):
+        sim = self.armed('wpm 5', 'foxmsg ' + '0' * 40)
+        self.assertIn('longer than the 120 s', sim.one('morse ' + '0' * 64)); self.assertIn('longer than the 120 s', sim.one('fox start'))
+        self.assertTrue(sim.pin('D3').value); self.assertTrue(sim.one('fox').startswith('stopped'))
+        sim.stop()
+
+    def test_a_tone_generator_that_fails_leaves_the_radio_off(self):
+        sim = self.armed(); sim.globals['tone_on'] = lambda f: 1 // 0
+        sim.cmd('fox start'); sim.idle(3000)
+        self.assertTrue(sim.pin('D3').value); self.assertIsNone(sim.error); sim.take()
+        self.assertTrue(sim.one('fox').startswith('stopped'))
+        sim.stop()
+
+    def test_a_callsign_has_a_letter_and_a_digit(self):
+        sim = Sim.boot(tx_enabled=True)
+        for bad in ('/', '1234', 'ABC'):
+            self.assertTrue(sim.one('callsign ' + bad).startswith('usage:'), bad)
+        self.assertEqual(sim.one('callsign 2e0abc/p'), '2E0ABC/P')
         sim.stop()
 
 
@@ -292,7 +417,7 @@ class AuditRegressions(unittest.TestCase):
         ev = sim.cmd('events')
         edges = [(int(a), int(b)) for a, b in (l.split() for l in ev[1:])]
         self.assertEqual([b for _, b in edges], [1, 0], edges)
-        on_t, off_t = edges[0][0], edges[1][0]
+        on_t, off_t = edges[0][0] - sim.ticks0, edges[1][0] - sim.ticks0
         self.assertLessEqual(abs(on_t - (t0 + 500)) , 120, 'onset within a loop step of the truth, not at the end of the burst: %d vs %d' % (on_t, t0 + 500))
         self.assertLessEqual(abs((off_t - on_t) - 1000), 20)
         sim.stop()

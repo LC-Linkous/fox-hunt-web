@@ -156,3 +156,65 @@ btest('a port that never answers: the first-run page says what to do', async () 
   await p.click('#sConnectBtn'); await p.until(() => /stock fox/i.test(document.getElementById('sErr').textContent), null, 20000);
   assert.equal(await p.isVisible('#sErr'), true); assert.equal(await p.isVisible('#toast'), false, 'one message, not two');
 });
+
+btest('the hunt follows a fox that weakens, does not blame an attenuator, and says when the fox is gone', async () => {
+  const rx = await on('rx'); const fox = rssi => air([{ f: 146.55, rssi, on: 2, period: 5 }]);
+  await fox(220); await tune(rx, '146.5500'); await rx.click('#modeHunt'); await rx.click('#hLiveBtn'); await rx.keyboard.press('b');
+  await rx.until(() => document.getElementById('bWord').textContent === 'SAME', null, 20000);
+  await fox(80); await rx.until(() => document.getElementById('bWord').textContent === 'COLDER', null, 15000);
+  await rx.evaluate(() => { const s = document.getElementById('hAtten'); s.selectedIndex = 2; s.dispatchEvent(new Event('change')); }); await sleep(600);
+  assert.equal(await rx.T('bWord'), '—', 'a new attenuator starts the comparison over');
+  await air([]); await rx.until(() => /not heard/.test(document.getElementById('bLine').textContent), null, 20000); assert.equal(await rx.T('bNext'), 'silent');
+});
+
+btest('a session file cannot run script, and does not replace an unsaved recording by accident', async () => {
+  const rx = await on('rx'); const file = o => ({ name: 's.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify({ tool: 'fox-hunt-web', kind: 'session', readings: [], scans: [], ...o })) });
+  const load = async o => { const [fc] = await Promise.all([rx.waitForEvent('filechooser'), rx.evaluate(() => document.getElementById('sessLoadBtn').click())]); await fc.setFiles(file(o)); await sleep(700); };
+  await rx.click('#modeHunt'); await rx.click('#hRecBtn'); await rx.click('#hLiveBtn'); await sleep(3000); await rx.click('#hLiveBtn'); await sleep(500); await rx.click('#hRecBtn'); const n = +await rx.T('recReadings'); assert.ok(n > 5);
+  await load({}); assert.equal(+await rx.T('recReadings'), n, 'an empty session changes nothing');
+  const bad = '<img src=x onerror="window.__pwn=1">';
+  rx.removeAllListeners('dialog'); rx.once('dialog', d => d.dismiss()); await load({ readings: [{ t: 1, f: 146.565, rssi: 9 }] }); assert.equal(+await rx.T('recReadings'), n, 'asked, and the answer was no');
+  rx.on('dialog', d => d.accept());
+  await load({ readings: [{ t: 1, f: 146.565, rssi: 9 }], settings: { attenDb: 20, channels: [{ label: bad, f: 146.6 }] }, board: [{ f: 146.565, label: bad, id: bad }] });
+  await rx.click('#modeHunt'); await sleep(700); assert.equal(await rx.evaluate(() => window.__pwn), undefined); assert.equal(+await rx.T('recReadings'), 1);
+  await rx.click('#hLiveBtn'); await sleep(400); assert.equal(await rx.inputValue('#hAtten'), '0', 'the file\'s attenuator does not stay on this bench');
+});
+
+btest('a listening fox connected after a beacon receives: nothing of the last fox is left behind', async () => {
+  const p = await armed(); await p.click('#foxBtn'); assert.ok(await keyedBy(true, 3000) < 3000);
+  await p.click('#connectBtn'); await p.until(() => /Not connected/.test(document.getElementById('statusText').textContent));
+  await p.evaluate(() => { window.__board = 'rx'; }); await p.click('#connectBtn'); await connected(p);
+  await p.click('#modeSetup'); await p.selectOption('#bandSel', 'vhf'); await sleep(500);
+  await p.click('#modeHunt'); await p.click('#hLiveBtn'); await p.until(() => /^\d+$/.test(document.getElementById('hRssi').textContent)); assert.equal(await p.T('hStatus'), '');
+  await tune(p, '146.5200'); assert.equal(await p.isVisible('#txBadge'), false);
+});
+
+btest('Bench shows the settings the board has', async () => {
+  const p = await on('rx'); await p.click('#modeBench');
+  if (await p.locator('#sendInput').isHidden()) await p.click('#conToggle');
+  for (const c of ['squelch 0', 'bw 0', 'volume 2']) { await p.fill('#sendInput', c); await p.press('#sendInput', 'Enter'); await sleep(300); }
+  await p.reload(); await p.evaluate(() => document.getElementById('connectBtn').click()); await connected(p); await sleep(300);
+  assert.deepEqual([await p.inputValue('#sqSel'), await p.inputValue('#bwSel'), await p.inputValue('#volSel')], ['0', '0', '2']);
+  assert.equal(await p.evaluate(() => document.getElementById('demoBtn').disabled), true, 'the simulation is not a click away from a connected fox');
+});
+
+btest('nothing transmits outside the amateur allocations while that setting is on', async () => {
+  const p = await armed(); await p.click('#modeBench');
+  if (await p.locator('#sendInput').isHidden()) await p.click('#conToggle');
+  await p.fill('#sendInput', 'tune 155.0625'); await p.press('#sendInput', 'Enter'); await p.until(() => /155\.0625/.test(document.getElementById('tunedNow').textContent));
+  await p.click('#modeTx'); await p.click('#foxBtn'); await sleep(800); assert.match(await p.T('txStatus'), /outside the amateur/); assert.equal((await ptt()).ptt_low, false); assert.equal(await p.isVisible('#txBadge'), false);
+  await p.click('#modeBench'); for (const c of ['tx on 1', 'fox start', 'morse E']) { await p.fill('#sendInput', c); await p.press('#sendInput', 'Enter'); await sleep(400); assert.equal((await ptt()).ptt_low, false, c); }
+});
+
+btest('Disarm stops Morse at once, and the Key button works from the keyboard', async () => {
+  const p = await armed(); await p.fill('#morseText', 'W1AW W1AW W1AW W1AW'); await p.click('#morseBtn'); assert.ok(await keyedBy(true, 3000) < 3000);
+  await p.click('#txDisarmBtn'); assert.ok(await keyedBy(false, 1000) < 1000); await p.until(() => document.getElementById('txState').textContent === 'disarmed');
+  await p.check('#txArm'); await p.until(() => document.getElementById('txState').textContent === 'armed');
+  await p.focus('#keyBtn'); await p.keyboard.down('Enter'); assert.ok(await keyedBy(true, 1500) < 1500); await p.keyboard.up('Enter'); assert.ok(await keyedBy(false, 1500) < 1500);
+});
+
+btest('tuning by hand ends Seek and goes on listening there', async () => {
+  const p = await on('rx'); await air([{ f: 146.52, rssi: 200, on: 1, period: 1 }]); await p.click('#modeHunt'); await p.click('#hSeekBtn'); await sleep(2500);
+  await tune(p, '146.5200'); await p.until(() => document.getElementById('hLiveBtn').textContent === 'Stop receiver'); assert.equal(await p.T('hSeekBtn'), 'Seek');
+  await p.until(() => +document.getElementById('hRssi').textContent > 150); await air([]);
+});

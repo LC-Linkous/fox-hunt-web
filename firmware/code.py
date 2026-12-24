@@ -43,7 +43,7 @@ except (ImportError, AttributeError):
     NVM = None
 
 FW_NAME = "foxhunt"
-FW_VERSION = "0.6.2"
+FW_VERSION = "0.6.3"
 BOARD_NAME = "xiao-esp32c3"
 
 # ---------------------------------------------------------------- pin map
@@ -69,12 +69,14 @@ SQ_Pin  = board.D2          # GPIO04  optional wire from the SA868's SQ pad (pin
 # The three SA868 variants NiceRF sells. Which one is fitted cannot be
 # read back from the module, so it is a setting (see `band`).
 BANDS = {
-    "vhf":  ((134.0, 174.0),),
-    "uhf":  ((400.0, 480.0),),
-    "dual": ((134.0, 174.0), (400.0, 480.0)),
+    "vhf":  ((134, 174),),           # MHz
+    "uhf":  ((400, 480),),
+    "dual": ((134, 174), (400, 480)),
 }
 BAND_CODES = {"vhf": 1, "uhf": 2, "dual": 3}
-BAND_DEFAULT_FREQ = {"vhf": 146.565, "uhf": 433.900, "dual": 146.565}
+# Frequencies are whole numbers of 100 Hz (433.9000 MHz is 4339000), the last digit the module takes. A float on this
+# board has 5.5 digits: 433.9 would come out, and go to the module, as 433.8999.
+BAND_DEFAULT_FREQ = {"vhf": 1465650, "uhf": 4339000, "dual": 1465650}
 
 RSSI_BURST_MAX = 200        # readings per `rssi N`
 RSSI_BURST_PERIOD_MS = 100  # ~10 Hz; the UART round trip is ~30 ms
@@ -184,7 +186,8 @@ def nvm_write_choice(at, magic, choices, value):
 state = {
     "band": nvm_read_band(),    # None until the page (or a terminal) sets it
     "callsign": nvm_read_callsign(),
-    "freq": 146.565,
+    "freq": 1465650,            # 100 Hz units
+    "on_freq": None,            # the last frequency the module confirmed; the transmitter is refused on any other
     "bw": 1,                    # 0 = 12.5 kHz, 1 = 25 kHz
     "squelch": 3,               # 0-8
     "volume": 5,                # 1-8
@@ -200,6 +203,7 @@ state = {
     "foxmsg": "FOX",            # sent as "<callsign> <foxmsg>" each cycle
     "foxdelay": 30,             # seconds between cycles
     "fox_running": False,
+    "fox_sending": False,       # a cycle's Morse has begun and its end has not been noted yet
     "fox_next": 0,
     "fox_cycles": 0,
     # the SQ wire
@@ -232,6 +236,19 @@ def band_text():
 
 
 # ---------------------------------------------------------------- helpers
+def parse_fixed(text, places):
+    """A decimal number as a whole count of its `places`-th digit: parse_fixed("433.9", 4) is 4339000. ValueError if it is not one."""
+    whole, dot, frac = text.partition(".")
+    if not (whole + frac).isdigit():
+        raise ValueError(text)
+    frac = (frac + "0" * (places + 1))[:places + 1]
+    return int(whole or "0") * 10 ** places + (int(frac) + 5) // 10
+
+
+def mhz(f):
+    return "%d.%04d" % (f // 10000, f % 10000)
+
+
 def init_pin(pin, value):
     p = digitalio.DigitalInOut(pin)
     p.direction = digitalio.Direction.OUTPUT
@@ -255,7 +272,8 @@ def ms():
 
 
 def delay(ms_):
-    """Sleep `ms_`, sampling the SQ wire every few ms on the way (sq_poll is a no-op without the wire)."""
+    """Sleep `ms_`, sampling the SQ wire every few ms on the way (sq_poll is a no-op without the wire) and keeping
+    the key-down deadline: a command that waits must not hold the carrier past its time."""
     end = ms() + ms_
     while True:
         left = end - ms()
@@ -263,11 +281,13 @@ def delay(ms_):
             break
         time.sleep(min(left, 4) / 1000)
         sq_poll()
+        if state["keyed_until"] and ms() >= state["keyed_until"]:
+            unkey()
 
 
 def in_band(f):
     for lo, hi in band_ranges():
-        if lo <= f <= hi:
+        if lo * 10000 <= f <= hi * 10000:
             return True
     return False
 
@@ -299,8 +319,10 @@ def module_cmd(cmd, timeout_ms=400):
 def module_set_group():
     """Program bandwidth, frequency (RX = TX, no tones), squelch."""
     f = state["freq"]
-    return module_cmd("AT+DMOSETGROUP=%d,%.4f,%.4f,0000,%d,0000"
-                      % (state["bw"], f, f, state["squelch"]))
+    r = module_cmd("AT+DMOSETGROUP=%d,%s,%s,0000,%d,0000"
+                   % (state["bw"], mhz(f), mhz(f), state["squelch"]))
+    state["on_freq"] = f if r.startswith("+DMOSETGROUP:0") else None
+    return r
 
 
 def module_set_volume():
@@ -422,6 +444,10 @@ def tx_allowed():
         return "module band not set; send `band vhf|uhf|dual` first"
     if not state["connected"]:
         return "the SA868 did not answer its handshake"
+    if state["on_freq"] != state["freq"]:
+        module_set_group()          # a reply was lost, or `at` moved it: never key on a frequency this board does not know
+        if state["on_freq"] != state["freq"]:
+            return "the module did not confirm %s MHz; tune again" % mhz(state["freq"])
     return ""
 
 
@@ -490,7 +516,9 @@ def morse_step():
         if mode != "tone":
             ptt.value = True            # carrier off for the gap
     morse["on"] = on
-    morse["next_at"] = ms() + int(dur)
+    # from the last element, not from now: a few ms late each time adds up to seconds over a long message
+    late = ms() - morse["next_at"]
+    morse["next_at"] = (morse["next_at"] if late < 100 else ms()) + int(dur + 0.5)    # ints: a float cannot hold ms()
 
 
 def morse_finish(result):
@@ -509,6 +537,15 @@ def morse_abort():
         morse["active"] = False
         morse["on"] = False
         morse["result"] = "aborted"
+
+
+def too_long(text):
+    """True (and prints the error) when `text` would not fit in one key-down at this speed."""
+    s = morse_seconds(text) + 2
+    if s <= TX_KEY_MAX_S:
+        return False
+    out("error: %d s on the air at %d wpm is longer than the %d s key-down limit; shorten it or raise `wpm`" % (s, state["wpm"], TX_KEY_MAX_S))
+    return True
 
 
 def send_morse(text, keydown_s):
@@ -540,12 +577,15 @@ def fox_cycle():
     """Begin one beacon cycle: callsign + message in Morse. The main loop steps it and schedules the next."""
     text = "%s %s" % (state["callsign"], state["foxmsg"])
     morse_start(text, morse_seconds(text) + 2)
+    state["fox_sending"] = True
     led.value = True
 
 
 def fox_cycle_done():
     """Called by the main loop when a cycle's Morse has finished."""
-    state["fox_cycles"] += 1
+    state["fox_sending"] = False
+    if morse["result"] == "sent":
+        state["fox_cycles"] += 1
     state["fox_next"] = ms() + state["foxdelay"] * 1000
     led.value = state["connected"]
 
@@ -670,7 +710,7 @@ def rx_spaces(now):
     """Character and word gaps. Emitted text is stamped with the end of the last mark, not the sample time."""
     if rx["on"]:
         return
-    ended = now - rx["space"]
+    ended = now - int(rx["space"])
     if not rx["flushed_char"] and rx["space"] >= rx["dit"] * 2.5:
         rx["flushed_char"] = True
         if rx["overflow"]:
@@ -814,7 +854,7 @@ def cmd_info(args):
     out("band: %s" % (state["band"] or "unset"))
     out("bands: %s" % band_text())
     out("callsign: %s" % state["callsign"])
-    out("freq: %.4f" % state["freq"])
+    out("freq: %s" % mhz(state["freq"]))
     out("bw: %d" % state["bw"])
     out("squelch: %d" % state["squelch"])
     out("volume: %d" % state["volume"])
@@ -853,6 +893,8 @@ def cmd_band(args):
     if name not in BANDS:
         out("usage: band vhf|uhf|dual")
         return
+    if beacon_refuse():
+        return
     if keyed():
         out("error: keyed; send `tx off` first")
         return
@@ -875,33 +917,49 @@ def cmd_callsign(args):
     if len(cs) > NVM_CALL_MAX or any(c not in "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789/" for c in cs):
         out("usage: callsign {A-Z 0-9 /, up to %d}" % NVM_CALL_MAX)
         return
+    if not (any(c in "0123456789" for c in cs) and any(c not in "0123456789/" for c in cs)):
+        out("usage: callsign with at least a letter and a digit")
+        return
     state["callsign"] = cs
     persisted = nvm_write_callsign(cs)
     out("%s%s" % (cs, "" if persisted else " (not persisted: no nvm)"))
 
 
+def beacon_refuse():
+    """True (and prints the error) while the beacon runs: between two cycles it is not keyed, but it is not idle either."""
+    if not state["fox_running"]:
+        return False
+    out("error: beacon running; send `fox stop` first")
+    return True
+
+
 def cmd_tune(args):
     if not args:
-        out("%.4f" % state["freq"])
+        out(mhz(state["freq"]))
         return
     if need_band():
         return
     try:
-        f = float(args[0])
+        f = parse_fixed(args[0], 4)
     except ValueError:
         out("usage: tune {MHz}")
         return
     if not in_band(f):
-        out("error: %.4f MHz is outside %s" % (f, band_text()))
+        out("error: %s MHz is outside %s" % (mhz(f), band_text()))
+        return
+    if beacon_refuse():
         return
     if keyed():
         out("error: keyed; send `tx off` first")
         return
+    was = state["freq"]
     state["freq"] = f
     r = module_set_group()
     if r.startswith("+DMOSETGROUP:0"):
-        out("%.4f" % f)
+        out(mhz(f))
     else:
+        state["freq"] = was             # the module did not take it: say, and program, where it was
+        module_set_group()
         out("error: module replied '%s'" % r)
 
 
@@ -917,6 +975,9 @@ def cmd_rssi(args):
         if n < 1 or n > RSSI_BURST_MAX:
             out("usage: rssi [1..%d]" % RSSI_BURST_MAX)
             return
+    if keyed():
+        out("error: keyed; there is nothing to hear")
+        return
     if n == 1:
         out("%d" % module_rssi())
         return
@@ -939,7 +1000,7 @@ def cmd_scan(args):
     if need_band():
         return
     try:
-        start, stop, step = float(args[0]), float(args[1]), float(args[2])
+        start, stop, step = parse_fixed(args[0], 4), parse_fixed(args[1], 4), parse_fixed(args[2], 2)     # step in 10 Hz: 6.25 kHz is a raster too
     except ValueError:
         out("usage: scan {start_MHz} {stop_MHz} {step_kHz}")
         return
@@ -949,24 +1010,27 @@ def cmd_scan(args):
     if not (in_band(start) and in_band(stop)):
         out("error: range is outside %s" % band_text())
         return
+    if beacon_refuse():
+        return
     if keyed():
         out("error: keyed; send `tx off` first")
         return
-    count = int((stop - start) / (step / 1000.0) + 0.5) + 1
+    count = ((stop - start) * 20 + step) // (2 * step) + 1
     if count > SCAN_MAX_CHANNELS:
         out("error: %d channels; the limit is %d" % (count, SCAN_MAX_CHANNELS))
         return
     keep = state["freq"]
     for i in range(count):
-        f = start + i * step / 1000.0
+        f = start + (i * step + 5) // 10
         state["freq"] = f
         module_set_group()
         delay(SCAN_SETTLE_MS)
-        out("%.4f %d" % (f, module_rssi()))
+        out("%s %d" % (mhz(f), module_rssi()))
         if supervisor.runtime.serial_bytes_available:
             break
     state["freq"] = keep
-    module_set_group()
+    if not module_set_group().startswith("+DMOSETGROUP:0"):
+        module_set_group()          # a lost reply must not leave the receiver on the last channel scanned
 
 
 def _int_setting(args, key, lo, hi, name):
@@ -1011,6 +1075,8 @@ def cmd_at(args):
         out("usage: at {AT+...}")
         return
     r = module_cmd(" ".join(args), timeout_ms=1500)
+    if "SETGROUP" in args[0].upper():
+        state["on_freq"] = None     # the module may have moved: programmed again before anything is keyed
     out(r if r else "(no reply)")
 
 
@@ -1078,6 +1144,7 @@ def cmd_tx(args):
         key(secs)
         out("on %.1f" % keyed_left_s())
     elif w == "off":
+        state["fox_running"] = False    # off is off: a beacon does not come back by itself
         unkey()
         out("off")
     else:
@@ -1193,7 +1260,7 @@ def cmd_morse(args):
     if len(text) > TX_MORSE_MAX:
         out("usage: morse text up to %d characters" % TX_MORSE_MAX)
         return
-    if tx_refuse():
+    if tx_refuse() or too_long(text):
         return
     out("%s %.1f" % (send_morse(text, morse_seconds(text) + 2), morse_seconds(text)))
 
@@ -1247,6 +1314,8 @@ def cmd_fox(args):
             return
         if state["mic"] == "line" and state["keying"] != "carrier":
             out("error: mic is in line mode; send `mic pwm` for the beacon (or `keying carrier`)")
+            return
+        if too_long(state["callsign"] + " " + state["foxmsg"]):
             return
         state["fox_running"] = True
         state["fox_cycles"] = 0
@@ -1369,7 +1438,7 @@ if not state["connected"]:
 elif not state["band"]:
     out("SA868 ready; module band not set yet (band vhf|uhf|dual)")
 else:
-    out("SA868 ready, receiving on %.4f MHz (%s)" % (state["freq"], state["band"]))
+    out("SA868 ready, receiving on %s MHz (%s)" % (mhz(state["freq"]), state["band"]))
 if TX_ENABLED:
     out("transmit enabled: boots in receive; `callsign`, then `tx arm`, before any TX command")
 else:
@@ -1385,13 +1454,16 @@ while True:
     if keyed() and ms() >= state["keyed_until"]:
         unkey()
     # the beacon's Morse is stepped from here, so the shell answers during a cycle
-    if morse["active"]:
-        morse_step()
-        if not morse["active"] and state["fox_running"]:
-            fox_cycle_done()
-            if morse["result"] == "aborted":
-                state["fox_running"] = False
-    elif state["fox_running"] and not keyed() and ms() >= state["fox_next"]:
+    try:
+        if morse["active"]:
+            morse_step()
+    except Exception as e:          # e.g. the tone generator could not be claimed: off the air, and the shell stays up
+        state["fox_running"] = False
+        unkey()
+        out("error: transmit stopped: %s" % e)
+    if state["fox_sending"] and not morse["active"]:
+        fox_cycle_done()                # sent, or cut off by the deadline: either way the pause comes next
+    elif not morse["active"] and state["fox_running"] and not keyed() and ms() >= state["fox_next"]:
         if tx_allowed():
             state["fox_running"] = False
         else:

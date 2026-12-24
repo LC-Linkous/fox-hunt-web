@@ -36,7 +36,7 @@ export class SerialLink extends ShellLink {
     try { const i = this.port.getInfo(); return `usb ${i.usbVendorId?.toString(16)}:${i.usbProductId?.toString(16)}`; } catch { return 'n/a'; }
   }
   async close() {
-    this.closed = true;
+    this.closed = true; this.waiter?.();
     try { if (this.reader) { await this.reader.cancel(); this.reader.releaseLock(); } } catch {}
     try { this.writer?.releaseLock(); } catch {}
     try { await this.port?.close(); } catch {}

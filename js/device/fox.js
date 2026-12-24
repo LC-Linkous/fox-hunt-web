@@ -25,6 +25,9 @@ export function classifyReply(sent, body) {
   return { status: STATUS.OK, reason: '' };
 }
 
+/** Firmware before 0.6.3 passed frequencies through a 30-bit float: 433.9 came back as 433.8999. Channels sit on a 500 Hz grid; 100 Hz beside it is that. */
+export const snapMHz = f => { const k = Math.round(f * 2000) / 2000; return Math.abs(k - f) < 0.00016 ? +k.toFixed(4) : f; };
+
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 /** An RSSI reading: { t (ms since epoch), rssi (0..255, or -1 for no answer), f (MHz) }. */
@@ -76,7 +79,7 @@ export class Fox {
       kv[line.slice(0, i).trim()] = line.slice(i + 1).trim();
     }
     const s = this.state;
-    s.freq = parseFloat(kv.freq); s.bw = parseInt(kv.bw, 10); s.squelch = parseInt(kv.squelch, 10); s.volume = parseInt(kv.volume, 10);
+    s.freq = snapMHz(parseFloat(kv.freq)); s.bw = parseInt(kv.bw, 10); s.squelch = parseInt(kv.squelch, 10); s.volume = parseInt(kv.volume, 10);
     s.band = BAND_KEYS.includes(kv.band) ? kv.band : null;
     s.callsign = kv.callsign || '';
     s.moduleConnected = /connected/.test(kv.module || '') && !/NOT/.test(kv.module || '');
@@ -143,6 +146,7 @@ export class Fox {
     if (cs == null) return (await this._cmd('callsign')).body.trim();
     cs = String(cs).trim().toUpperCase();
     if (!/^[A-Z0-9/]{1,16}$/.test(cs)) this._blocked('callsign', 'A–Z, 0–9 and /, up to 16 characters');
+    if (!/[0-9]/.test(cs) || !/[A-Z]/.test(cs)) this._blocked('callsign', 'a callsign has at least a letter and a digit');
     const r = await this._ok(`callsign ${cs}`, 'callsign', { timeoutMs: 3000 });
     if (/not persisted/.test(r.body)) this._warn('the callsign was set for this session only: the board reports no NVM');
     this.state.callsign = cs; return cs;
@@ -156,7 +160,7 @@ export class Fox {
     if (!Number.isFinite(f)) this._blocked('tune', 'frequency must be a number (MHz)');
     if (!inBands(f, this.env.moduleBands)) this._blocked('tune', `${f} MHz is outside the ${this.env.name}'s range`);
     const r = await this._ok(`tune ${f.toFixed(4)}`, 'tune', { timeoutMs: 3000 });
-    this.state.freq = parseFloat(r.body);
+    this.state.freq = snapMHz(parseFloat(r.body));
     return this.state.freq;
   }
 
@@ -202,7 +206,7 @@ export class Fox {
     for (const line of r.body.split('\n')) {
       const v = line.trim().split(/\s+/); if (v.length < 2) continue;
       const a = Number(v[0]), b = Number(v[1]); if (!Number.isFinite(a) || !Number.isFinite(b)) continue;
-      f.push(a); rssi.push(b);
+      f.push(snapMHz(a)); rssi.push(b);
     }
     if (f.length !== count) this._warn(`scan returned ${f.length} channels, expected ${count}`);
     return { f: Float64Array.from(f), rssi: Int16Array.from(rssi), start, stop, stepKHz, t, ms: r.ms, cmd, n: f.length };

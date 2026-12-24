@@ -61,3 +61,10 @@ test('compass alpha → heading', () => {
   assert.equal(headingFromAlpha(90, 10), 280);
   assert.ok(Number.isNaN(headingFromAlpha(null)));
 });
+
+test('a fox that stops keying during the turn: the bearing carries a warning', () => {
+  const turn = offAt => { const c = createCapture({ quiet: 28 }); for (let h = 0; h < 360; h += 3) c.add(h, h < offAt ? 90 + 80 * Math.max(0, Math.cos((h - 200) * Math.PI / 180)) : 29); return c.analyze(); };
+  const whole = turn(360), cut = turn(150);
+  assert.ok(whole.ok && Math.abs(whole.bearing - 200) < 8 && !/paused/.test(whole.why), JSON.stringify(whole));
+  assert.match(cut.why, /paused/);
+});

@@ -41,7 +41,7 @@ import statistics
 import sys
 import time
 
-VERSION = '0.1.1'
+VERSION = '0.1.2'
 PROMPT = b'ch> '
 TESTS = ['probe', 'latency', 'rssi', 'noise', 'scan', 'sq', 'sqtiming', 'morse', 'beacon', 'drift']
 NEEDS_TX = {'sqtiming', 'morse', 'beacon'}
@@ -386,6 +386,7 @@ class Session:
         stamp = time.strftime('%Y%m%d-%H%M%S')
         self.dir = args.out or ('foxdiag-%s%s' % (stamp, '-sim' if args.sim else ''))
         os.makedirs(self.dir, exist_ok=True)
+        self.found = {}
         self.summary = {'foxdiag': VERSION, 'started': time.strftime('%Y-%m-%dT%H:%M:%S'), 'args': vars(args),
                         'host': {'platform': platform.platform(), 'python': platform.python_version()},
                         'notes': args.note or '', 'tests': {}}
@@ -445,6 +446,7 @@ class Session:
             if f:
                 banner = f.con.open()
                 f.refresh()
+                self.found[f.name] = dict(f.info)       # how it was before anything here touched it
                 self.summary.setdefault('foxes', {})[f.name] = {'banner': banner.strip()[-200:], 'info': dict(f.info)}
                 self.say('%s: %s, %s, tx %s, sq %s, callsign %s' % (f.name, f.info.get('firmware'), f.info.get('module'),
                                                                  f.info.get('tx'), f.info.get('sq'), f.info.get('callsign')))
@@ -502,7 +504,16 @@ class Session:
     def close(self):
         for f in (self.tx, self.rx):
             if f:
-                for line in (('fox stop', 'tx off', 'keying tone', 'tx disarm') if f is self.tx else ('decode off',)):
+                was, lines = self.found.get(f.name, {}), []
+                if f.tx_available:
+                    lines += ['fox stop', 'tx off', 'tx disarm', 'power low']     # low whatever it was: the next beacon should not surprise anyone
+                    lines += ['%s %s' % (k, was[k]) for k in ('keying', 'wpm', 'foxmsg', 'foxdelay') if was.get(k)]
+                lines += ['%s %s' % (k, was[k]) for k in ('squelch', 'bw', 'decode') if was.get(k)]
+                if was.get('band', 'unset') != 'unset' and was.get('freq'):
+                    lines.append('tune ' + was['freq'])
+                if was.get('sq') == 'off' and f.sq_wired:
+                    lines.append('sq off')
+                for line in lines:
                     try:
                         f.con.cmd(line)
                     except ConsoleError:
@@ -556,9 +567,9 @@ def capture_rssi(S, seconds, label, rows):
     """`rssi 100` bursts back to back for `seconds`; appends (label, host_ms, fox_ms, rssi) rows; returns the values."""
     vals = []
     end = S.clock.now() + seconds
-    while S.clock.now() < end:
+    while S.clock.now() < end - 0.2:
         h0 = S.host_ms()
-        for fox_ms, r in S.rx.rssi_burst(100):
+        for fox_ms, r in S.rx.rssi_burst(max(2, min(100, int((end - S.clock.now()) * 9)))):   # not past the end: the carrier goes with it
             rows.append((label, round(h0 + fox_ms, 1), fox_ms, r))
             vals.append(r)
     return vals
@@ -950,7 +961,7 @@ def main(argv=None):
 
     S = Session(a)
     S.say('foxdiag %s → %s' % (VERSION, S.dir))
-    stopped = False
+    stopped, failed = False, []
     try:
         S.connect()
         if not a.sim:
@@ -963,6 +974,7 @@ def main(argv=None):
             try:
                 RUN[t](S)
             except ConsoleError as e:
+                failed.append(t)
                 S.say('%s: FAILED — %s' % (t, e)); S.done(t, {'error': str(e)}, ['**failed**: %s' % e])
                 for f in (S.rx, S.tx):
                     if f:
@@ -977,7 +989,9 @@ def main(argv=None):
     finally:
         S.close()
     S.say(('stopped early: ' if stopped else 'done: ') + ' %s/REPORT.md' % S.dir)
-    return 0
+    if failed:
+        S.say('failed: ' + ', '.join(failed))
+    return 1 if failed else 0
 
 
 if __name__ == '__main__':

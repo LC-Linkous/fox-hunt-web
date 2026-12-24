@@ -159,3 +159,46 @@ test('edge feeder: a fade inside a long carrier does not split the burst', async
   ef.feed([{ ms: 1000, on: true }, { ms: 5000, on: false }, { ms: 5120, on: true }, { ms: 13000, on: false }]);
   assert.deepEqual(ct.durations, [12000]); assert.equal(ef.bursts, 1);
 });
+
+test('a fox that gets much weaker is still a fox: heard at its next burst, and colder', async () => {
+  const { createTrend } = await import('../js/hunt.js');
+  for (const weak of [160, 110, 90, 70]) {
+    const ct = createCycleTracker(), tr = createTrend(); let heard = 0;
+    for (let t = 0; t < 60000 + 19000 + 1500; t += 110) {
+      const on = t % 19000 >= 8000, r = on ? (t < 60000 ? 220 : weak) : 28 + (t / 110 % 5); ct.feed(t, r); tr.feed(t, r, ct.on, 1);
+      if (t > 65000 && on && t % 19000 > 8500) { heard++; assert.equal(ct.on, true, `220 -> ${weak} at ${t}`); }
+    }
+    assert.ok(heard > 50); assert.equal(tr.compare().word, 'colder', `220 -> ${weak}`);
+  }
+});
+
+test('listening again in the middle of a burst does not invent an onset', () => {
+  const ct = createCycleTracker();
+  for (let t = 0; t < 200000; t += 110) { if (t > 62000 && t < 109000) continue; ct.feed(t, t % 19000 >= 8000 ? 200 : 28); }
+  for (const o of ct.onsets) assert.ok(Math.abs(o % 19000 - 8000) < 150, `onset at ${o % 19000}`);
+});
+
+test('a countdown is only promised while the fox keeps it', () => {
+  const ct = createCycleTracker(); let t = 0;
+  for (; t < 60000; t += 100) ct.feed(t, t % 10000 >= 7000 ? 200 : 28);
+  assert.equal(ct.status(t).lost, false); assert.ok(ct.status(t).nextAt > t);
+  assert.equal(ct.status(t + 60000).lost, false, 'not listening: it is not known to be gone'); assert.ok(ct.status(t + 60000).nextAt);
+  assert.equal(ct.status(t + 40 * 10000).nextAt, null, 'too long ago to say');
+  const stop = t; for (; t < stop + 15000; t += 100) ct.feed(t, 28); assert.equal(ct.status(t).lost, false, 'one missed burst is a fade');
+  for (; t < stop + 26000; t += 100) ct.feed(t, 28); const st = ct.status(t); assert.equal(st.lost, true); assert.equal(st.nextAt, null);
+  ct.feed(t += 100, 200); ct.feed(t += 100, 200); assert.equal(ct.status(t).lost, false, 'back');
+});
+
+test('a channel left while its fox was on is not on the air for ever', () => {
+  const ct = createCycleTracker(); let t = 0;
+  for (; t < 12000; t += 100) ct.feed(t, t >= 5000 ? 200 : 28);
+  assert.equal(ct.status(t).on, true); assert.equal(ct.status(t + 12000).on, false);
+  for (t += 420000; t % 100000 < 99000; t += 100) ct.feed(t, 200); ct.feed(t += 100, 28); for (let i = 0; i < 40; i++) ct.feed(t += 100, 28);
+  assert.deepEqual(ct.durations.filter(d => d > 60000), [], 'no burst as long as the absence');
+});
+
+test('seek stops once at a fox that never pauses, and not at every lap', () => {
+  const sk = createSeeker({ channels: [1, 2, 3, 4], margin: 20, settleReads: 3, dwellMs: 5000 }); const found = [];
+  for (let t = 0; t < 120000; t += 100) { const f = sk.channel(), r = sk.feed(t, f === 3 ? 180 : 28 + (t / 100 % 4)); if (r.action === 'found') found.push(f); }
+  assert.deepEqual(found, [3]);
+});

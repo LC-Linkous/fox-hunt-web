@@ -14,8 +14,10 @@ pwmio / supervisor / microcontroller / time / sys` resolved to the fakes here:
 
 SPDX-License-Identifier: GPL-2.0-only
 """
+import ast
 import os
 import queue
+import struct
 import threading
 import time as real_time
 
@@ -167,9 +169,48 @@ class SA868:
         return self.strength(at_ms=at_ms) > 32 + 8 * self.squelch
 
 
+# CircuitPython on the C3 keeps a float in 30 bits: a 32-bit float with the low two bits gone, about 5.5 digits. 433.9 is
+# 433.8999 there, and a float cannot hold a millisecond clock. Run on desktop floats the firmware would never show either,
+# so every float the firmware makes (constants, arithmetic, float()) is cut to what the board would have kept.
+def f30(x):
+    if type(x) is not float:
+        return x
+    try:
+        return struct.unpack('<f', struct.pack('<I', struct.unpack('<I', struct.pack('<f', x))[0] & ~3))[0]
+    except OverflowError:
+        return x
+
+
+class _BoardFloats(ast.NodeTransformer):
+    def _cut(self, node):
+        return ast.copy_location(ast.Call(ast.Name('__f30', ast.Load()), [node], []), node)
+
+    def visit_Constant(self, node):
+        return self._cut(node) if type(node.value) is float else node
+
+    def visit_BinOp(self, node):
+        self.generic_visit(node)
+        return self._cut(node)
+
+    def visit_Call(self, node):
+        self.generic_visit(node)
+        return self._cut(node) if isinstance(node.func, ast.Name) and node.func.id == 'float' else node
+
+    def visit_AugAssign(self, node):
+        import copy
+        self.generic_visit(node)
+        load = copy.deepcopy(node.target)
+        load.ctx = ast.Load()
+        return ast.copy_location(ast.Assign([node.target], self._cut(ast.copy_location(ast.BinOp(load, node.op, node.value), node))), node)
+
+
+TICKS_AT_BOOT = (1 << 29) - 65000       # supervisor.ticks_ms() starts 65 s before it wraps, so a wrap is seen early
+
+
 class Sim:
     """One firmware run on simulated hardware. Use `Sim.boot()`; talk with `cmd()`."""
-    def __init__(self, tx_enabled=False, nvm=None, module=None, sq_wired=False, clock=None, peer=None, sq_latency_ms=0):
+    def __init__(self, tx_enabled=False, nvm=None, module=None, sq_wired=False, clock=None, peer=None, sq_latency_ms=0, ticks0=TICKS_AT_BOOT):
+        self.ticks0 = ticks0
         self.clock = clock or VirtualClock()
         # a second Sim whose PTT pin this one hears: its keyed carrier shows up on this module's RSSI and SQ,
         # after `sq_latency_ms` on the SQ pin (the SA868's squelch open/close time, the thing the bench measures)
@@ -271,7 +312,7 @@ class Sim:
 
             @staticmethod
             def ticks_ms():
-                return int(sim.clock.ms) & 0x1FFFFFFF      # CircuitPython wraps at 2**29
+                return (int(sim.clock.ms) + sim.ticks0) & 0x1FFFFFFF      # CircuitPython wraps at 2**29
 
         class _Microcontroller:
             nvm = sim.nvm
@@ -331,9 +372,9 @@ class Sim:
             return real_import(name, globals, locals, fromlist, level)
 
         import builtins
-        g = {'__name__': 'code', '__builtins__': dict(vars(builtins), __import__=fake_import)}
+        g = {'__name__': 'code', '__builtins__': dict(vars(builtins), __import__=fake_import), '__f30': f30}
         self.globals = g
-        code = compile(src, 'code.py', 'exec')
+        code = compile(ast.fix_missing_locations(_BoardFloats().visit(ast.parse(src))), 'code.py', 'exec')
 
         def run():
             try:

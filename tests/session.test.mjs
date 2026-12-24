@@ -21,6 +21,7 @@ test('session: blob → parse keeps records, stamps and meta', async () => {
   assert.equal(s.readings[0].lat, 37.54); assert.equal(s.readings[0].acc, 8); assert.equal(s.readings[3].lat, undefined);
   assert.equal(s.scans[0].f[1], 146.425); assert.ok(s.scans[0].rssi instanceof Int16Array);
   assert.equal(s.meta.band, 'dual'); assert.equal(s.meta.settings.attenDb, 10);
+  assert.equal(s.readings[0].atten_db, 10, 'the attenuation stamp survives a save and load');
   assert.throws(() => parseSession('{"tool":"tinysa-web"}'));
 });
 

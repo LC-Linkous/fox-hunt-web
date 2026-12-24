@@ -8,22 +8,27 @@
 /**
  * Watches one channel's RSSI over time and learns the fox's keying: how
  * long each burst lasts and how often it comes, from threshold crossings.
- * Threshold sits between a running floor and the running peak; a burst
- * needs ≥ minOnMs to count, so a scan hopping through doesn't register.
+ * Threshold sits halfway from a running floor to the running peak, but never more than maxMargin
+ * over the floor: a fox that was strong a moment ago and is now far off (or behind an attenuator)
+ * is still a fox. A burst needs ≥ minOnMs to count, so a scan hopping through doesn't register.
+ * Readings more than LISTEN_GAP_MS apart were not one spell of listening: what was on in between is unknown.
  */
 /** Carrier-keyed Morse is one burst made of short runs: gaps up to HOLD_MS (a word gap at 5 wpm is 1.7 s) belong to it. A run longer than any dah ends the burst when it ends. */
-const HOLD_MS = 2500, LONG_RUN_MS = 1500;
-export function createCycleTracker({ minOnMs = 800, minMargin = 20, keep = 8 } = {}) {
+const HOLD_MS = 2500, LONG_RUN_MS = 1500, LISTEN_GAP_MS = 2000;
+export function createCycleTracker({ minOnMs = 800, minMargin = 20, maxMargin = 30, keep = 8 } = {}) {
   // raw: the carrier right now; on: a burst is in progress, element gaps included
-  const ct = { keep, floor: null, peak: null, on: false, raw: false, runT: null, offT: null, onsetT: null, onsetValid: false, onsets: [], durations: [], lastOff: null, seenOff: false, hardware: false };
-  ct.reset = () => { ct.floor = null; ct.peak = null; ct.on = false; ct.raw = false; ct.runT = null; ct.offT = null; ct.onsetT = null; ct.onsetValid = false; ct.onsets = []; ct.durations = []; ct.lastOff = null; ct.seenOff = false; };
-  ct.threshold = () => ct.floor == null ? Infinity : ct.floor + Math.max(minMargin, (ct.peak - ct.floor) / 2);
+  const ct = { keep, floor: null, peak: null, on: false, raw: false, runT: null, offT: null, onsetT: null, onsetValid: false, onsets: [], durations: [], lastOff: null, seenOff: false, hardware: false, lastT: null, sinceT: null };   // lastT, sinceT: this spell of listening
+  ct.reset = () => { ct.floor = null; ct.peak = null; ct.on = false; ct.raw = false; ct.runT = null; ct.offT = null; ct.onsetT = null; ct.onsetValid = false; ct.onsets = []; ct.durations = []; ct.lastOff = null; ct.seenOff = false; ct.lastT = null; ct.sinceT = null; };
+  ct.threshold = () => ct.floor == null ? Infinity : ct.floor + Math.min(maxMargin, Math.max(minMargin, (ct.peak - ct.floor) / 2));
   const end = () => {
     ct.on = false; ct.seenOff = true; const dur = ct.offT - ct.onsetT;
     if (dur >= minOnMs && ct.onsetValid) { ct.onsets.push(ct.onsetT); ct.durations.push(dur); if (ct.onsets.length > keep) { ct.onsets.shift(); ct.durations.shift(); } ct.lastOff = ct.offT; }
   };
   ct.feed = (t, rssi) => {
     if (rssi < 0) return;
+    if (!ct.hardware && ct.lastT != null && t < ct.lastT - 1000) ct.reset();   // a replay moved back: learn it again, not twice
+    if (ct.lastT == null || t - ct.lastT > LISTEN_GAP_MS) { ct.sinceT = t; ct.on = false; if (!ct.hardware) { ct.raw = false; ct.seenOff = false; } }
+    ct.lastT = t;
     if (ct.floor == null) { ct.floor = rssi; ct.peak = rssi; }
     if (!ct.raw) ct.floor = rssi < ct.floor ? ct.floor * 0.5 + rssi * 0.5 : ct.floor * 0.98 + rssi * 0.02;
     ct.peak = rssi > ct.peak ? rssi : Math.max(ct.peak - 0.05, ct.floor + minMargin);
@@ -35,17 +40,24 @@ export function createCycleTracker({ minOnMs = 800, minMargin = 20, keep = 8 } =
     else if (!raw) ct.seenOff = true;
   };
   const median = a => { if (!a.length) return null; const s = [...a].sort((x, y) => x - y); return s[s.length >> 1]; };
-  /** { cycles, onMs, periodMs, nextAt, confidence } — nextAt is null until two bursts have been seen. */
+  /**
+   * { cycles, onMs, periodMs, nextAt, confidence, lost, quietMs } — nextAt is null until two bursts have been seen, and
+   * again when it can no longer be promised: `lost` when two due bursts did not come while listening, or after 30 periods unheard.
+   */
   ct.status = (now = Date.now()) => {
-    const n = ct.onsets.length;
+    const n = ct.onsets.length, on = ct.on && (ct.lastT == null || now - ct.lastT < LISTEN_GAP_MS + 1000);   // not heard lately: not known to be on
     const onMs = median(ct.durations);
     const gaps = []; for (let i = 1; i < n; i++) gaps.push(ct.onsets[i] - ct.onsets[i - 1]);
     const periodMs = median(gaps);
     let nextAt = null;
-    const lastOnset = ct.on && ct.onsetValid ? ct.onsetT : ct.onsets[n - 1]; // a burst in progress counts from its own onset
-    if (periodMs && n >= 2) { nextAt = lastOnset + periodMs; while (nextAt < now) nextAt += periodMs; }   // roll forward if a burst was missed
+    const lastOnset = on && ct.onsetValid ? ct.onsetT : ct.onsets[n - 1]; // a burst in progress counts from its own onset
     const spread = gaps.length >= 2 ? (Math.max(...gaps) - Math.min(...gaps)) / periodMs : 1;
-    return { cycles: n, onMs, periodMs, nextAt, on: ct.on, spread, hardware: ct.hardware, confidence: n < 2 ? 0 : Math.min(1, (n - 1) / 4) * (spread < 0.15 ? 1 : spread < 0.4 ? 0.6 : 0.3), floor: ct.floor, peak: ct.peak, threshold: ct.threshold() };
+    let lost = false;
+    if (periodMs && n >= 2) {
+      if (!on && ct.lastT != null && now - ct.lastT < LISTEN_GAP_MS + 1000) lost = ct.lastT - Math.max(lastOnset, ct.sinceT) > periodMs * (spread > 0.4 && gaps.length >= 2 ? 3 : 2) + 1500;
+      if (!lost && now - lastOnset < 30 * periodMs) nextAt = lastOnset + periodMs * Math.max(1, Math.ceil((now - lastOnset) / periodMs));   // roll forward if a burst was missed
+    }
+    return { cycles: n, onMs, periodMs, nextAt, lost, quietMs: ct.lastOff != null ? now - ct.lastOff : null, on, spread, hardware: ct.hardware, confidence: n < 2 ? 0 : Math.min(1, (n - 1) / 4) * (spread < 0.15 ? 1 : spread < 0.4 ? 0.6 : 0.3), floor: ct.floor, peak: ct.peak, threshold: ct.threshold() };
   };
   return ct;
 }
@@ -96,6 +108,7 @@ export function createEdgeFeeder(tracker, { minOnMs = 300 } = {}) {
   /** Mirrors the wire onto the tracker, and closes a keyed burst once it has been quiet long enough. Call it regularly, not only on edges. */
   ef.apply = (carrier, foxNow) => {
     if (ef.offset == null) return 0; const t = foxNow + ef.offset; let n = 0;
+    if (!(tracker.lastT >= t)) tracker.lastT = t; tracker.sinceT ??= t;   // the wire is listening too
     if (!carrier && ef.open && ef.offT != null && t - ef.offT > HOLD_MS) n = finish();
     const on = carrier || ef.open;
     if (on && !tracker.on) { tracker.on = true; tracker.onsetT = ef.open ? ef.onsetT : t; tracker.onsetValid = ef.open; }
@@ -135,12 +148,16 @@ export function createTrend({ step = 8, gapMs = 2500, minReads = 10 } = {}) {
 /**
  * Decides where the receiver goes next. The page tunes and reads; this
  * says "stay" or "step". Per-channel floors are learned as it goes, so a
- * channel that is always noisy does not keep stopping the seek.
+ * channel that is always noisy does not keep stopping the seek. A channel
+ * that stands margin over the others all the time stops it once: noise, or
+ * a fox that never pauses.
  */
 export function createSeeker({ channels = [], margin = 20, settleReads = 3, dwellMs = 20000, dropMs = 2500, locked = null } = {}) {
-  const sk = { channels: channels.slice(), i: 0, margin, settleReads, dwellMs, dropMs, floors: new Map(), state: 'step', dwellSince: null, belowSince: null, reads: 0, found: null, locked };
+  const sk = { channels: channels.slice(), i: 0, margin, settleReads, dwellMs, dropMs, floors: new Map(), state: 'step', dwellSince: null, belowSince: null, reads: 0, found: null, locked, steady: new Set() };
   sk.channel = () => sk.locked ?? sk.channels[sk.i];
-  sk.setChannels = ch => { sk.channels = ch.slice(); sk.i = 0; sk.state = 'step'; sk.reads = 0; };
+  sk.setChannels = ch => { sk.channels = ch.slice(); sk.i = 0; sk.state = 'step'; sk.reads = 0; sk.steady.clear(); };
+  /** A middling floor among the other channels, or null before enough of them have been heard. */
+  const others = f => { const a = [...sk.floors].filter(([k]) => k !== f && sk.channels.includes(k)).map(x => x[1]).sort((x, y) => x - y); return a.length && a.length >= sk.channels.length - 1 ? a[(a.length - 1) >> 1] : null; };
   sk.lock = f => { sk.locked = f; sk.state = 'dwell'; sk.dwellSince = Date.now(); sk.belowSince = null; };
   sk.unlock = () => { sk.locked = null; sk.state = 'step'; sk.reads = 0; };
   sk.skip = () => { sk.locked = null; sk.state = 'step'; sk.reads = 0; sk.belowSince = null; sk.i = (sk.i + 1) % Math.max(1, sk.channels.length); };
@@ -158,6 +175,11 @@ export function createSeeker({ channels = [], margin = 20, settleReads = 3, dwel
     const over = rssi - floor;
     if (sk.state === 'step') {
       sk.reads++;
+      const ref = sk.steady.has(f) ? null : others(f);
+      if (ref != null && floor - ref >= sk.margin && rssi - ref >= sk.margin && sk.reads >= Math.min(2, sk.settleReads)) {
+        sk.steady.add(f); sk.floors.set(f, ref); sk.state = 'dwell'; sk.dwellSince = t; sk.belowSince = null; sk.found = f;
+        return { action: 'found', channel: f, floor: ref, over: rssi - ref, steady: true };
+      }
       if (over >= sk.margin && sk.reads >= 1) { sk.state = 'dwell'; sk.dwellSince = t; sk.belowSince = null; sk.found = f; return { action: 'found', channel: f, floor, over }; }
       if (sk.reads >= sk.settleReads) { sk.reads = 0; if (sk.locked == null) sk.i = (sk.i + 1) % sk.channels.length; return { action: 'step', channel: sk.channel(), floor, over }; }
       return { action: 'stay', channel: f, floor, over };
@@ -165,7 +187,7 @@ export function createSeeker({ channels = [], margin = 20, settleReads = 3, dwel
     // dwelling
     if (over < sk.margin / 2) { if (sk.belowSince == null) sk.belowSince = t; } else sk.belowSince = null;
     const dropped = sk.belowSince != null && t - sk.belowSince >= sk.dropMs, timedOut = t - sk.dwellSince >= sk.dwellMs;
-    if ((dropped || timedOut) && sk.locked == null) { sk.state = 'step'; sk.reads = 0; sk.i = (sk.i + 1) % sk.channels.length; return { action: 'lost', channel: sk.channel(), floor, over, why: dropped ? 'signal gone' : 'dwell timeout' }; }
+    if ((dropped || timedOut) && sk.locked == null) { if (sk.steady.has(f)) sk.floors.set(f, rssi); sk.state = 'step'; sk.reads = 0; sk.i = (sk.i + 1) % sk.channels.length; return { action: 'lost', channel: sk.channel(), floor, over, why: dropped ? 'signal gone' : 'dwell timeout' }; }
     return { action: 'stay', channel: f, floor, over };
   };
   return sk;

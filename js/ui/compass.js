@@ -47,7 +47,7 @@ export function createCompass({ onChange } = {}) {
   };
   c.setManual = h => { c.manual = ((h % 360) + 360) % 360; change(); };
   /** "I'm pointing north now": for a relative sensor this calibrates it; for an absolute one it trims declination/mounting error. */
-  c.markNorth = () => { if (Number.isFinite(c.lastAlpha)) { c.offset = (c.offset - headingFromAlpha(c.lastAlpha, c.offset) + 360) % 360; c.heading = headingFromAlpha(c.lastAlpha, c.offset); } else c.manual = 0; change(); };
+  c.markNorth = () => { if (c.on && c.source !== 'none' && Number.isFinite(c.lastAlpha)) { c.offset = (c.offset - headingFromAlpha(c.lastAlpha, c.offset) + 360) % 360; c.heading = headingFromAlpha(c.lastAlpha, c.offset); } else c.manual = 0; change(); };
   c.text = () => !c.on ? 'off' : c.error ? c.error : c.source === 'none' ? 'no compass here: use the heading slider' : `${c.source === 'relative' ? 'gyro (relative; mark north first)' : 'compass'}${c.accuracy != null ? ` · ±${Math.round(c.accuracy)}°` : ''}${c.offset ? ` · trim ${Math.round(c.offset)}°` : ''}`;
   return c;
 }

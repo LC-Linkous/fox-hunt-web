@@ -29,7 +29,7 @@ export function renderScan(ctx, W, H, scan, { range = [0, 255], hover = null, tu
     const v = scan.rssi[i], x = xOf(i) + 1, w = Math.max(1, barW - 2);
     if (v < 0) { ctx.fillStyle = cssVar('--err'); ctx.fillRect(x, pad.t + ph - 3, w, 3); continue; }
     const y = sy(v);
-    const isTuned = tuned != null && Math.abs(scan.f[i] - tuned) < 1e-6;
+    const isTuned = tuned != null && Math.abs(scan.f[i] - tuned) < 0.0002;
     ctx.fillStyle = i === peak ? cssVar('--maxhold') : isTuned ? cssVar('--minhold') : cssVar('--trace');
     ctx.globalAlpha = i === hover ? 1 : 0.85; ctx.fillRect(x, y, w, pad.t + ph - y); ctx.globalAlpha = 1;
   }

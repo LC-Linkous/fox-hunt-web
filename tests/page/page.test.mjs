@@ -63,7 +63,7 @@ ptest('loads, connects to the simulated fox, identifies it', async () => {
   await d.open('setup'); assert.equal(await d.page.locator('#bandSel').inputValue(), 'dual'); await d.page.click('#modeBench');
   assert.equal(await d.page.locator('#tuneBtn').isDisabled(), false);
   await d.open('setup');
-  assert.match(await d.text('fwBoardText'), /0\.6\.2, transmit, up to date/); assert.equal(await d.page.locator('#fwNvm').textContent(), 'yes');
+  assert.match(await d.text('fwBoardText'), /0\.6\.3, transmit, up to date/); assert.equal(await d.page.locator('#fwNvm').textContent(), 'yes');
   await d.close();
 });
 
@@ -235,10 +235,10 @@ ptest('about page and the firmware section load without errors', async () => {
   page.on('pageerror', e => errors.push(e.message)); page.on('console', m => { if (m.type() === 'error') errors.push(m.text()); });
   await page.goto(base + 'about.html'); await page.waitForSelector('h1');
   await page.goto(base + 'index.html#firmwareSection'); await page.waitForSelector('#fwInstallBtn');
-  assert.match(await page.locator('#fwVersionText').innerText(), /0\.6\.2/);
+  assert.match(await page.locator('#fwVersionText').innerText(), /0\.6\.3/);
   const [dl] = await Promise.all([page.waitForEvent('download'), page.click('#fwDownloadBtn')]);
   const text = fs.readFileSync(await dl.path(), 'utf8');
-  assert.match(text, /^TX_ENABLED = False$/m); assert.match(text, /FW_VERSION = "0\.6\.2"/);
+  assert.match(text, /^TX_ENABLED = False$/m); assert.match(text, /FW_VERSION = "0\.6\.3"/);
   assert.deepEqual(errors, []); await ctx.close();
 });
 
